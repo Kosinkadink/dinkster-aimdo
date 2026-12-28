@@ -14,6 +14,7 @@ from dinkster_aimdo.vram_buffer import VRAMBuffer
 
 PAGE = 32 * 1024 ** 2
 device = torch.device("cuda", 0)
+torch.empty(1, device=device)  # A VBAR needs the device's CUDA context current on this thread.
 size = PAGE + 123
 
 for pinned in (False, True):
