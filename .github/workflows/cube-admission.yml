@@ -1,0 +1,47 @@
+name: Cube admission comparison
+on:
+  push:
+    branches: [cube-admission-msvc-2374]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          repository: microsoft/Detours
+          ref: 8ec477064c39a260fb6d9916c3e602168e63c0a4
+          path: detours-src
+          persist-credentials: false
+      - name: Compile all CUDA variants with one Detours build
+        shell: cmd
+        run: |
+          for /f "usebackq tokens=*" %%i in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -property installationPath`) do set "VS_PATH=%%i"
+          call "%VS_PATH%\VC\Auxiliary\Build\vcvarsall.bat" x64 || exit /b 1
+          set DETOURS_TARGET_PROCESSOR=X64
+          move detours-src C:\Detours || exit /b 1
+          mkdir bundle
+          git -C C:\Detours rev-parse HEAD > bundle\detours.txt
+          pushd C:\Detours
+          nmake || exit /b 1
+          popd
+          for %%r in (fbde8f66b16f098d69575f6afb319c080c21e9bd 7bc0a23ea99c57ff34b430cc07d5fe3c74010584 df6c620aaca5334a209dcee6ae70c4e3b363b4de) do (
+            git worktree add --detach %%r %%r || exit /b 1
+            pushd %%r
+            cl.exe /LD /O2 /DAIMDO_CUDA src/*.c src-cuda/dispatch.c src-win/*.c /Isrc /Isrc-win /IC:/Detours/include /FIcompiler.h /Fe:comfy_aimdo/aimdo.dll /link /LIBPATH:C:/Detours/lib.X64 cfgmgr32.lib dxgi.lib dxguid.lib dxcore.lib setupapi.lib detours.lib onecore.lib || exit /b 1
+            copy comfy_aimdo\aimdo.dll ..\bundle\%%r.dll || exit /b 1
+            popd
+          )
+      - shell: pwsh
+        run: |
+          Get-FileHash bundle/*.dll | ForEach-Object { "$($_.Hash)  $(Split-Path $_.Path -Leaf)" } | Tee-Object bundle/sha256.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cuda-amd64-admission
+          path: bundle/
+          if-no-files-found: error
