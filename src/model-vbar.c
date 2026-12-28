@@ -452,10 +452,7 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
         }
 
         if (!miss_alloc_checked) {
-            if (!vbars_free_for_vbar(mv, page_end,
-                                (ssize_t)vram_capacity -
-                                ((ssize_t)total_vram_usage +
-                                 (ssize_t)simple_vram_headroom))) {
+            if (!vbars_free_for_vbar(mv, page_end, -budget_deficit(0))) {
                 return VBAR_FAULT_ERROR;
             }
             miss_alloc_checked = true;

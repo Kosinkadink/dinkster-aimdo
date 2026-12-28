@@ -183,6 +183,28 @@ static void failed_writeback_retains_pages(void) {
     finish(lower, target);
 }
 
+static void tighter_budget_admission(void) {
+    for (int extra = 0; extra <= 1; extra++) {
+        for (int boundary = -1; boundary <= 1; boundary++) {
+            setup(8);
+            ModelVBAR *m = model(4, false);
+            budget_headroom = VBAR_PAGE_SIZE;
+            extra_vram_headroom = extra * (uint64_t)VBAR_PAGE_SIZE;
+            budget_bytes = (5ULL + extra)*VBAR_PAGE_SIZE + boundary;
+            int result = fault(m, 0, 4ULL*VBAR_PAGE_SIZE);
+            if (boundary < 0) {
+                assert(result == VBAR_FAULT_OOM);
+                assert(vbar_loaded_size(&ctx, m) == 0);
+                assert(vbar_get_watermark(&ctx, m) == 3);
+            } else {
+                assert(result == VBAR_FAULT_SUCCESS);
+                assert(vbar_loaded_size(&ctx, m) == 4ULL*VBAR_PAGE_SIZE);
+            }
+            finish(m, NULL);
+        }
+    }
+}
+
 int main(void) {
     g_cuda.p_cuCtxSynchronize = sync_mock;
     g_cuda.p_cuMemAddressReserve = reserve_mock;
@@ -199,6 +221,7 @@ int main(void) {
     genuine_capacity_limit();
     pinned_and_limited_eviction();
     failed_writeback_retains_pages();
+    tighter_budget_admission();
     puts("PASS: native VBAR admission, partial residency, boundaries, eviction and writeback safety");
     return 0;
 }
