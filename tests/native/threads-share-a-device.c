@@ -657,6 +657,7 @@ static void *watching(void *argument) {
     while (!stopped()) {
         vbars_analyze(ctx0, false);
         vbar_get_residency(ctx0, registered, residency, VBAR_PAGES);
+        vbar_writeback_pending(ctx0, registered, 0);
         get_total_vram_usage(ctx0);
     }
     return NULL;
