@@ -1,7 +1,7 @@
 import ctypes
 import logging
 
-from . import control
+from . import control, host_buffer
 
 lib = control.lib
 PageoutCallback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_uint64, ctypes.c_uint64)
@@ -10,6 +10,19 @@ PageoutCallback = ctypes.CFUNCTYPE(ctypes.c_bool, ctypes.c_uint64, ctypes.c_uint
 if lib is not None:
     lib.vbar_allocate.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.c_int, PageoutCallback]
     lib.vbar_allocate.restype = ctypes.c_void_p
+
+    lib.vbar_writeback_set.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64,
+                                       ctypes.c_uint64, ctypes.c_void_p, ctypes.c_uint64, ctypes.c_uint64]
+    lib.vbar_writeback_set.restype = ctypes.c_bool
+
+    lib.vbar_writeback_clear.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
+    lib.vbar_writeback_clear.restype = None
+
+    lib.vbar_writeback_pending.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
+    lib.vbar_writeback_pending.restype = ctypes.c_bool
+
+    lib.vbar_writeback_complete.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
+    lib.vbar_writeback_complete.restype = None
 
     lib.vbar_set_watermark_limit.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
 
@@ -52,10 +65,12 @@ if lib is not None:
 
 class ModelVBAR:
     def __init__(self, size, device, pageout_callback=None):
-        """The optional callback completes writeback before returning, without reentering VBAR APIs.
+        """The optional callback completes writeback before returning. Of the VBAR's methods it
+        may call only set_writeback(), clear_writeback() and writeback_saved().
 
         It runs only inside calls made on a VBAR. A CUDA allocation that needs room, PyTorch's
-        included, never pages out a VBAR that has one: its pages stay until a VBAR call frees them.
+        included, never runs it, and leaves a VBAR that has one alone unless its owner registers
+        what must be saved with set_writeback() and declares that with set_writeback_complete().
         """
         def invoke(offset, size):
             try:
@@ -78,6 +93,8 @@ class ModelVBAR:
         # ctypes weakly caches generated array types, so retain them for this VBAR.
         self._signature_types = {}
         self._residency_type = None
+        # What each registered writeback needs alive: its file and the owner of its host memory.
+        self._writebacks = {}
 
     def prioritize(self, malloc_async_clamp=None):
         if malloc_async_clamp is None:
@@ -125,6 +142,49 @@ class ModelVBAR:
         if not lib.vbar_unpin(self._devctx, self._ptr, offset, size):
             raise RuntimeError("VBAR unpin failed")
 
+    def set_writeback(self, alloc, range_size, size, host_ptr=None, file_obj=None, file_offset=0, keep_alive=None):
+        """Tells the library that the device holds the only current copy of a tensor.
+
+        The tensor is `size` bytes at `alloc`, in an allocation of `range_size` bytes that
+        must be resident. Until clear_writeback(), the library saves the whole tensor before
+        it unmaps any page of the allocation, whoever evicts it and from wherever, PyTorch's
+        allocator included: to `host_ptr` when given, else to `file_obj` at `file_offset`.
+        writeback_saved() then reports it. Nothing of the caller's runs at that point, so the
+        destination must stay valid for as long as the registration stands: the VBAR holds
+        `file_obj` and `keep_alive`, the owner of the host memory, until then, and the caller
+        registers again before the destination changes. Registering again replaces it.
+        A page-out callback, where it runs, runs first: a tensor it saves and clears is not
+        saved again.
+        """
+        if (host_ptr is None) == (file_obj is None):
+            raise ValueError("A writeback needs exactly one destination")
+        handle = 0 if file_obj is None else host_buffer._file_handle(file_obj)
+        if not lib.vbar_writeback_set(self._devctx, self._ptr, alloc - self.base_addr, int(range_size), int(size),
+                                      host_ptr, handle, int(file_offset)):
+            raise RuntimeError("VBAR writeback registration failed")
+        self._writebacks[alloc] = (file_obj, keep_alive)
+
+    def clear_writeback(self, alloc):
+        """The device copy at `alloc` is no longer the only current one, or is discarded."""
+        if alloc in self._writebacks:
+            if self._ptr:
+                lib.vbar_writeback_clear(self._devctx, self._ptr, alloc - self.base_addr)
+            del self._writebacks[alloc]
+
+    def writeback_saved(self, alloc):
+        """True once the library saved the tensor registered at `alloc`, until it is cleared or
+        registered again. close() saves nothing."""
+        return (alloc in self._writebacks
+                and not lib.vbar_writeback_pending(self._devctx, self._ptr, alloc - self.base_addr))
+
+    def set_writeback_complete(self, complete=True):
+        """Declares that every device copy the page-out callback would save is registered.
+
+        A CUDA allocation that needs room may then take this VBAR's pages: the library saves
+        the registered tensors and the callback is not called there.
+        """
+        lib.vbar_writeback_complete(self._devctx, self._ptr, bool(complete))
+
     def loaded_size(self):
         return lib.vbar_loaded_size(self._devctx, self._ptr)
 
@@ -166,6 +226,7 @@ class ModelVBAR:
             aimdo_lib.vbar_free(self._devctx, ptr)
             self._ptr = None
             self._pageout_callback = None
+            self._writebacks.clear()
 
     def __del__(self):
         self.close()
