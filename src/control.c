@@ -155,6 +155,7 @@ bool cuda_budget_deficit(const char **prevailing_deficit_method) {
         }
 
         deficit_sync = (ssize_t)integrated_ram_headroom - (ssize_t)mem_available;
+        diag_poll(DIAG_POLL_MEMINFO, 0, 0, mem_available);
         *prevailing_deficit_method = "/proc/meminfo (integrated RAM)";
         log(DEBUG,
             "%s: MemAvailable poll available=%zu MB headroom=%zu MB deficit_sync=%zd MB recorded=%zu MB\n",
@@ -172,6 +173,7 @@ bool cuda_budget_deficit(const char **prevailing_deficit_method) {
         return false;
     }
     deficit_sync = (ssize_t)VRAM_HEADROOM - (ssize_t)free_vram;
+    diag_poll(used_nvml ? DIAG_POLL_NVML : DIAG_POLL_CUMEMGETINFO, 0, 0, free_vram);
     log(DEBUG,
         "%s: device memory poll free=%zu MB total=%zu MB deficit_sync=%zd MB recorded=%zu MB\n",
         __func__, free_vram / M, total_vram / M, deficit_sync / (ssize_t)M, total_vram_usage / M);

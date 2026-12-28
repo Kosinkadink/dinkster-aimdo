@@ -125,11 +125,22 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
     return do_free;
 }
 
+/* Diagnostic only: one record when a VBAR's watermark moved. */
+static inline void diag_watermark(uint32_t site, ModelVBAR *mv, size_t before, size_t unmapped,
+                                  ssize_t request) {
+    if (mv->watermark != before) {
+        diag_record(DIAG_KIND_WATERMARK, site, mv, before, mv->watermark, unmapped,
+                    mv->resident_count, (int64_t)request);
+    }
+}
+
 bool vbars_free(ssize_t size) {
     size_t pages_needed;
     bool dirty = false;
     bool sync = !malloc_graph_sync_paused();
+    uint32_t site = diag_site;
 
+    diag_site = DIAG_SITE_NONE;
     one_time_setup();
     vbars_dirty = true;
 
@@ -141,6 +152,9 @@ bool vbars_free(ssize_t size) {
 
     for (ModelVBAR *i = lowest_priority.higher; pages_needed && i != &highest_priority;
          i = i->higher) {
+        size_t diag_before = i->watermark;
+        size_t diag_unmapped = 0;
+
         for (;pages_needed && i->watermark > i->watermark_limit; i->watermark--) {
             if (!dirty) {
                 /* CUDA graph callers must pre-synchronize and pin every VBAR page
@@ -153,10 +167,13 @@ bool vbars_free(ssize_t size) {
             }
             int freed = mod1(i, i->watermark - 1, true, false);
             if (freed < 0) {
+                diag_watermark(site, i, diag_before, diag_unmapped, size);
                 return false;
             }
             pages_needed -= freed;
+            diag_unmapped += freed;
         }
+        diag_watermark(site, i, diag_before, diag_unmapped, size);
     }
 
     if (dirty && sync) {
@@ -185,12 +202,16 @@ static inline size_t spend_surplus_on_cursor(ModelVBAR *mv, size_t target, size_
 static bool vbars_free_for_vbar(ModelVBAR *mv, size_t target, ssize_t surplus) {
     size_t cursor = move_cursor_to_absent(mv, 0);
     bool synced = false;
+    ssize_t diag_surplus = surplus;
 
     cursor = spend_surplus_on_cursor(mv, target, cursor, &surplus);
 
     for (ModelVBAR *i = lowest_priority.higher;
          ((cursor < target && cursor < mv->watermark) || surplus < 0) && i != &highest_priority;
          i = i->higher) {
+        size_t diag_before = i->watermark;
+        size_t diag_unmapped = 0;
+
         for (; ((cursor < target && cursor < mv->watermark) || surplus < 0) &&
                i->watermark > i->watermark_limit;
              i->watermark--) {
@@ -202,13 +223,17 @@ static bool vbars_free_for_vbar(ModelVBAR *mv, size_t target, ssize_t surplus) {
             }
             int freed = mod1(i, i->watermark - 1, true, false);
             if (freed < 0) {
+                diag_watermark(DIAG_SITE_FAULT_ALLOC_CHECK, i, diag_before, diag_unmapped,
+                               diag_surplus);
                 return false;
             }
             if (freed) {
+                diag_unmapped++;
                 surplus += (ssize_t)VBAR_PAGE_SIZE;
                 cursor = spend_surplus_on_cursor(mv, target, cursor, &surplus);
             }
         }
+        diag_watermark(DIAG_SITE_FAULT_ALLOC_CHECK, i, diag_before, diag_unmapped, diag_surplus);
     }
 
     if (synced) {
@@ -313,7 +338,12 @@ bool vbar_set_watermark(void *devctx, void *vbar, uint64_t size) {
         }
     }
 
-    mv->watermark = watermark;
+    {
+        size_t diag_before = mv->watermark;
+
+        mv->watermark = watermark;
+        diag_watermark(DIAG_SITE_SET_WATERMARK, mv, diag_before, 0, (ssize_t)size);
+    }
     return true;
 }
 
@@ -343,7 +373,12 @@ void vbar_prioritize(void *devctx, void *vbar, uint64_t clamp) {
     remove_vbar(mv);
     insert_vbar(mv);
 
-    mv->watermark = mv->nr_pages;
+    {
+        size_t diag_before = mv->watermark;
+
+        mv->watermark = mv->nr_pages;
+        diag_watermark(DIAG_SITE_PRIORITIZE, mv, diag_before, 0, 0);
+    }
 }
 
 SHARED_EXPORT
@@ -382,6 +417,11 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
     set_devctx((AimdoContext *)devctx);
 
     size_t page_end = VBAR_GET_PAGE_NR_UP(offset + size);
+    size_t diag_entry_watermark = mv->watermark;
+
+    diag_requester = (uint64_t)(uintptr_t)mv;
+    diag_page_start = (uint32_t)VBAR_GET_PAGE_NR(offset);
+    diag_page_end = (uint32_t)page_end;
 
     log(VVERBOSE, "%s (start): offset=%lldk, size=%lldk\n", __func__, (ull)(offset / K), (ull)(size / K));
     vbars_dirty = true;
@@ -390,12 +430,14 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
      * as the allocator is unreliable as it may not actually be called reliably when you
      * really need to know you have spilled.
      */
-    if (!vbars_free(budget_deficit(0))) {
+    if (!vbars_free_at(DIAG_SITE_FAULT_ENTRY, budget_deficit(0))) {
         return VBAR_FAULT_ERROR;
     }
 
     if (page_end > mv->watermark) {
         log(VVERBOSE, "VBAR Allocation is above watermark\n");
+        diag_record(DIAG_KIND_FAULT_REFUSED, DIAG_SITE_FAULT_ENTRY, mv, diag_entry_watermark,
+                    mv->watermark, 0, mv->resident_count, 0);
         return VBAR_FAULT_OOM;
     }
 
@@ -421,6 +463,8 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
 
             if (page_end > mv->watermark) {
                 log(DEBUG, "VBAR allocation cancelled due to allocation-check watermark reduction\n");
+                diag_record(DIAG_KIND_FAULT_REFUSED, DIAG_SITE_FAULT_ALLOC_CHECK, mv,
+                            diag_entry_watermark, mv->watermark, 0, mv->resident_count, 0);
                 return VBAR_FAULT_OOM;
             }
         }
@@ -434,11 +478,13 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
                 return VBAR_FAULT_ERROR;
             }
             log(DEBUG, "VBAR allocator attempt exceeds available VRAM ...\n");
-            if (!vbars_free(VBAR_PAGE_SIZE)) {
+            if (!vbars_free_at(DIAG_SITE_FAULT_BACKUP_FREE, VBAR_PAGE_SIZE)) {
                 return VBAR_FAULT_ERROR;
             }
             if (page_end > mv->watermark) {
                 log(DEBUG, "VBAR allocation cancelled due to backup-free watermark reduction\n");
+                diag_record(DIAG_KIND_FAULT_REFUSED, DIAG_SITE_FAULT_BACKUP_FREE, mv,
+                            diag_entry_watermark, mv->watermark, 0, mv->resident_count, 0);
                 return VBAR_FAULT_OOM;
             }
             if ((err = three_stooges(vaddr, VBAR_PAGE_SIZE, mv->device, &rp->handle)) != CUDA_SUCCESS) {
@@ -565,17 +611,21 @@ int64_t vbar_free_memory(void *devctx, void *vbar, uint64_t size) {
 
     CHECK_CU(cuCtxSynchronize());
 
+    size_t diag_before = mv->watermark;
+
     for (;pages_to_free && mv->watermark > mv->watermark_limit; mv->watermark--) {
         /* In theory we should never have pins here, but
          * respect pins if it really comes up.
          */
         int freed = mod1(mv, mv->watermark - 1, true, false);
         if (freed < 0) {
+            diag_watermark(DIAG_SITE_FREE_MEMORY, mv, diag_before, pages_freed, (ssize_t)size);
             return -1;
         }
         pages_to_free -= freed;
         pages_freed += freed;
     }
+    diag_watermark(DIAG_SITE_FREE_MEMORY, mv, diag_before, pages_freed, (ssize_t)size);
 
     CHECK_CU(cuCtxSynchronize());
 

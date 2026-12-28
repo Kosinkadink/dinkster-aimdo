@@ -424,12 +424,12 @@ static bool push_stack(MallocGraph *g, Event *scope, bool recording) {
 static CUresult create_page(MallocGraph *g, PhysicalPage **page) {
     CUresult r;
 
-    if (!vbars_free(budget_deficit(MG_PAGE))) {
+    if (!vbars_free_at(DIAG_SITE_GRAPH, budget_deficit(MG_PAGE))) {
         return CUDA_ERROR_UNKNOWN;
     }
     r = physical_page_alloc(page, MG_PAGE, g->device);
     if (r == CUDA_ERROR_OUT_OF_MEMORY) {
-        if (!vbars_free(MG_PAGE)) {
+        if (!vbars_free_at(DIAG_SITE_GRAPH_RETRY, MG_PAGE)) {
             return CUDA_ERROR_UNKNOWN;
         }
         r = physical_page_alloc(page, MG_PAGE, g->device);

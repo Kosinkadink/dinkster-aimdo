@@ -68,6 +68,7 @@ static inline bool poll_budget_deficit(const char **prevailing_deficit_method) {
 void *aimdo_find_loaded_module(const char *const *libraries, size_t library_count);
 
 #include "control.h"
+#include "diag.h"
 
 #define cuInit                      g_cuda.p_cuInit
 #define cuGetErrorString            g_cuda.p_cuGetErrorString
@@ -151,6 +152,7 @@ static inline ssize_t budget_deficit(size_t size) {
     ssize_t deficit_simple, deficit_delta;
     ssize_t deficit;
     const char *prevailing_deficit_method = "unknown";
+    uint64_t diag_polls = diag_poll_seq();
 
     poll_budget_deficit(&prevailing_deficit_method);
     deficit_simple = (ssize_t)(total_vram_usage + size) + (ssize_t)simple_vram_headroom -
@@ -158,6 +160,12 @@ static inline ssize_t budget_deficit(size_t size) {
     deficit_delta = deficit_sync + (ssize_t)total_vram_usage -
                     (ssize_t)total_vram_last_check + (ssize_t)size;
     deficit = MAX(deficit_simple, deficit_delta) + (ssize_t)extra_vram_headroom;
+    diag_deficit.seq++;
+    diag_deficit.size = (int64_t)size;
+    diag_deficit.simple = (int64_t)deficit_simple;
+    diag_deficit.delta = (int64_t)deficit_delta;
+    diag_deficit.deficit = (int64_t)deficit;
+    diag_deficit.polled = diag_poll_seq() != diag_polls;
     if (deficit > 0) {
         log(DEBUG, "%s: Prevailing Method: %s Deficit: %zu Extra Headroom: %zu Alloc Size %zu\n", __func__,
             deficit_simple > deficit_delta ? "simple" : prevailing_deficit_method,
@@ -233,6 +241,8 @@ static inline void va_pool_cleanup(void) {}
 
 /* model_vbar.c */
 bool vbars_free(ssize_t size);
+/* Names the caller for the diagnostic ring; vbars_free() clears it. */
+#define vbars_free_at(site, size) (diag_site = (site), vbars_free(size))
 SHARED_EXPORT
 uint64_t vbars_analyze(void *devctx, bool only_dirty);
 

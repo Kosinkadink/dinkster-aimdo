@@ -165,7 +165,7 @@ int aimdo_cuda_malloc(CUdeviceptr *devPtr, size_t size,
     }
 
     *devPtr = 0;
-    if (!vbars_free(budget_deficit(size + CUDA_MALLOC_HEADROOM))) {
+    if (!vbars_free_at(DIAG_SITE_MALLOC, budget_deficit(size + CUDA_MALLOC_HEADROOM))) {
         return CUDA_ERROR_UNKNOWN;
     }
 
@@ -175,7 +175,7 @@ int aimdo_cuda_malloc(CUdeviceptr *devPtr, size_t size,
         return 0;
     }
 
-    if (!vbars_free(size + CUDA_MALLOC_HEADROOM)) {
+    if (!vbars_free_at(DIAG_SITE_MALLOC_RETRY, size + CUDA_MALLOC_HEADROOM)) {
         return CUDA_ERROR_UNKNOWN;
     }
     status = true_cuMemAlloc_v2(&dptr, size);
@@ -233,7 +233,7 @@ int aimdo_cuda_malloc_async(CUdeviceptr *devPtr, size_t size, CUstream hStream,
     }
 
     *devPtr = 0;
-    if (!vbars_free(budget_deficit(MIN(size, malloc_async_clamp)))) {
+    if (!vbars_free_at(DIAG_SITE_MALLOC_ASYNC, budget_deficit(MIN(size, malloc_async_clamp)))) {
         return CUDA_ERROR_UNKNOWN;
     }
 
@@ -242,7 +242,7 @@ int aimdo_cuda_malloc_async(CUdeviceptr *devPtr, size_t size, CUstream hStream,
         *devPtr = dptr;
         goto success;
     }
-    if (!vbars_free(size)) {
+    if (!vbars_free_at(DIAG_SITE_MALLOC_ASYNC_RETRY, size)) {
         return CUDA_ERROR_UNKNOWN;
     }
     status = true_cuMemAllocAsync(&dptr, size, hStream);

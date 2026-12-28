@@ -154,6 +154,8 @@ bool poll_budget_deficit(const char **prevailing_deficit_method)
     size_t free_vram = 0, total_vram = 0;
     bool budget_queried = false;
     bool used_nvml = false;
+    uint32_t diag_method = DIAG_POLL_CAPACITY;
+    uint64_t diag_budget_usage = 0;
 
     uint64_t now = GET_TICK();
 
@@ -172,6 +174,8 @@ bool poll_budget_deficit(const char **prevailing_deficit_method)
 
         if (SUCCEEDED(g_dxcore_adapter->lpVtbl->QueryState(g_dxcore_adapter, DXCoreAdapterState_AdapterMemoryBudget, sizeof(nodeSegmentGroup), &nodeSegmentGroup, sizeof(budget), &budget))) {
             effective_budget = budget.budget;
+            diag_method = DIAG_POLL_DXCORE;
+            diag_budget_usage = budget.currentUsage;
             *prevailing_deficit_method = "DXCore budget";
             budget_queried = true;
             log(DEBUG,
@@ -187,6 +191,8 @@ bool poll_budget_deficit(const char **prevailing_deficit_method)
     if (!budget_queried && g_wddm_adapter) {
         if (SUCCEEDED(g_wddm_adapter->lpVtbl->QueryVideoMemoryInfo(g_wddm_adapter, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &info))) {
             effective_budget = info.Budget;
+            diag_method = DIAG_POLL_WDDM;
+            diag_budget_usage = info.CurrentUsage;
             *prevailing_deficit_method = "WDDM budget";
             budget_queried = true;
             log(DEBUG,
@@ -214,11 +220,13 @@ bool poll_budget_deficit(const char **prevailing_deficit_method)
 
         if (deficit_cuda > deficit_sync) {
             deficit_sync = deficit_cuda;
+            diag_method = used_nvml ? DIAG_POLL_NVML : DIAG_POLL_CUMEMGETINFO;
             *prevailing_deficit_method = used_nvml ? "NVML (Windows)" : "cuMemGetInfo (Windows)";
         }
     }
 
     log(DEBUG, "%s: prevailing method %s\n", __func__, *prevailing_deficit_method);
+    diag_poll(diag_method, effective_budget, diag_budget_usage, free_vram);
     return true;
 }
 

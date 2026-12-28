@@ -109,7 +109,7 @@ bool vrambuf_grow(void *arg, size_t required_size) {
         grow_to = buf->max_size;
     }
 
-    if (!vbars_free(budget_deficit(grow_to - buf->allocated))) {
+    if (!vbars_free_at(DIAG_SITE_VRAMBUF, budget_deficit(grow_to - buf->allocated))) {
         return false;
     }
     while (buf->allocated < grow_to) {
@@ -123,7 +123,7 @@ bool vrambuf_grow(void *arg, size_t required_size) {
                 return false;
             }
             log(DEBUG, "Pytorch allocator attempt exceeds available VRAM ...\n");
-            if (!vbars_free(VRAM_CHUNK_SIZE)) {
+            if (!vbars_free_at(DIAG_SITE_VRAMBUF_RETRY, VRAM_CHUNK_SIZE)) {
                 return false;
             }
             if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle)) != CUDA_SUCCESS) {
