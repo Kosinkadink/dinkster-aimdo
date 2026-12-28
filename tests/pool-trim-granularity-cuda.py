@@ -159,7 +159,9 @@ if not record["held_intact"]:
     finish(4, "a tensor in use lost its bytes")
 if after["pool_used"] != before["pool_used"]:
     finish(4, "the bytes in use changed across the trim")
-if result.released != record["pool_gave_back"] or result.cached != after["pool_reserved"] - after["pool_used"]:
+# A call that needs nothing asks the library nothing, and reports no bytes.
+counts = (0, 0) if result.status == "not_needed" else (record["pool_gave_back"], after["pool_reserved"] - after["pool_used"])
+if (result.released, result.cached) != counts or (result.status == "not_needed" and record["pool_gave_back"]):
     finish(4, "the library's counts are not the driver's")
 expected = {"not_needed"} if not shortfall else {"nothing_cached"} if not cached else {"trimmed", "nothing_released"}
 if result.status not in expected or (result.status == "trimmed") != (result.released > 0):
