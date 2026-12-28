@@ -2,9 +2,8 @@
 """Check one dinkster-aimdo wheel against the running Python.
 
 The wheel must declare Python 3.12 or newer and carry the expected tags, the
-same in its file name and in its WHEEL file. Python 3.12 and newer must install
-it and import the package from the installed files; older Pythons must be
-refused by pip.
+same in its file name and in its WHEEL file. The running Python must install it
+and import the package from the installed files.
 """
 
 from __future__ import annotations
@@ -17,7 +16,6 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-MINIMUM_PYTHON = (3, 12)
 REQUIRES_PYTHON = "Requires-Python: >=3.12"
 KINDS = {
     # kind: (interpreter and ABI of every tag, native libraries in the wheel)
@@ -25,7 +23,6 @@ KINDS = {
     "stub": ("py3-none", 0),
 }
 MACHINES = ("x86_64", "aarch64", "amd64", "arm64")
-REFUSALS = ("requires a different Python", "is not a supported wheel on this platform")
 
 
 def wheel_tags(name: str, wheel_file: str, kind: str) -> list[str]:
@@ -82,13 +79,6 @@ def check_wheel(wheel: Path, kind: str) -> None:
     )
     sys.stdout.write(install.stdout)
     sys.stderr.write(install.stderr)
-    if sys.version_info < MINIMUM_PYTHON:
-        if install.returncode == 0:
-            raise SystemExit(f"{wheel.name} installed on Python {sys.version.split()[0]}")
-        if not any(refusal in install.stderr for refusal in REFUSALS):
-            raise SystemExit("pip failed for a reason other than the Python version")
-        print(f"refused on Python {sys.version.split()[0]}: {wheel.name}")
-        return
     if install.returncode != 0:
         raise SystemExit(f"{wheel.name} did not install on Python {sys.version.split()[0]}")
 

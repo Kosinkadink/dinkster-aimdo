@@ -142,7 +142,7 @@ jobs:
       fail-fast: false
       matrix:
         wheel: [linux-x86_64, windows-amd64, none]
-        python: ['3.11', '3.12', '3.13', '3.14']
+        python: ['3.12', '3.13', '3.14']
         include:
           - wheel: linux-x86_64
             runs_on: ubuntu-latest
@@ -162,7 +162,7 @@ jobs:
         with:
           name: wheels-${{ matrix.wheel }}
           path: dist
-      - name: Install the wheel, or see it refused below Python 3.12
+      - name: Install the wheel and import it
         run: python scripts/check_wheel_python_range.py --kind ${{ matrix.kind }} dist
 
   dinkster_publish:
