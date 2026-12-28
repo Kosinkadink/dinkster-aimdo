@@ -153,9 +153,23 @@ extern int64_t simple_vram_headroom;
 void allocations_lock(void);
 void allocations_unlock(void);
 
-static inline void vram_usage_add(ssize_t bytes) {
-    allocations_lock();
+/* Counts device memory taken or given back, with the allocations lock held.
+ * `vbar_pages` says it is a VBAR's resident pages. Everything else the library
+ * counts (hooked CUDA allocations, VRAM buffers, captured graphs' pages) has a
+ * high-water mark of its own, which a VBAR's pages never move.
+ */
+static inline void vram_usage_count(ssize_t bytes, bool vbar_pages) {
     total_vram_usage += bytes;
+    if (vbar_pages) {
+        vbar_vram_usage += bytes;
+    } else if (total_vram_usage - vbar_vram_usage > non_vbar_vram_peak) {
+        non_vbar_vram_peak = total_vram_usage - vbar_vram_usage;
+    }
+}
+
+static inline void vram_usage_add(ssize_t bytes, bool vbar_pages) {
+    allocations_lock();
+    vram_usage_count(bytes, vbar_pages);
     allocations_unlock();
 }
 
@@ -206,7 +220,7 @@ static inline int check_cu_impl(CUresult res, const char *label, int oom_level, 
 #define CHECK_CU_ERROR(x) check_cu_impl((x), #x, VVERBOSE, AIMDO_LOG_ERROR)
 
 static inline CUresult three_stooges(CUdeviceptr vaddr, size_t size, int device,
-                                     CUmemGenericAllocationHandle *handle) {
+                                     CUmemGenericAllocationHandle *handle, bool vbar_pages) {
     CUmemGenericAllocationHandle h = 0;
     CUresult err;
 
@@ -231,7 +245,7 @@ static inline CUresult three_stooges(CUdeviceptr vaddr, size_t size, int device,
     if (!CHECK_CU_ERROR(err = cuMemSetAccess(vaddr, size, &accessDesc, 1))) {
         goto fail_access;
     }
-    vram_usage_add((ssize_t)size);
+    vram_usage_add((ssize_t)size, vbar_pages);
 
     *handle = h;
     return CUDA_SUCCESS;

@@ -208,6 +208,33 @@ uint64_t get_total_vram_usage(void *devctx) {
     return vram_usage();
 }
 
+/* What the device counts that is not a VBAR's resident pages: hooked CUDA
+ * allocations, VRAM buffers and captured graphs' pages. `current` is that now,
+ * `peak` the most it has been since the last reset, or since the device was
+ * initialized, and `baseline` what it was at that reset. All three are of the
+ * whole process on this device, read at one instant. A diagnostic: nothing in
+ * the library reads or resets it.
+ */
+SHARED_EXPORT
+void get_non_vbar_vram_usage(void *devctx, uint64_t *current, uint64_t *baseline, uint64_t *peak) {
+    set_devctx((AimdoContext *)devctx);
+    allocations_lock();
+    *current = total_vram_usage - vbar_vram_usage;
+    *baseline = non_vbar_vram_baseline;
+    *peak = non_vbar_vram_peak;
+    allocations_unlock();
+}
+
+/* Starts the peak again from what is counted now, which becomes the baseline. */
+SHARED_EXPORT
+void reset_non_vbar_vram_peak(void *devctx) {
+    set_devctx((AimdoContext *)devctx);
+    allocations_lock();
+    non_vbar_vram_baseline = total_vram_usage - vbar_vram_usage;
+    non_vbar_vram_peak = non_vbar_vram_baseline;
+    allocations_unlock();
+}
+
 SHARED_EXPORT
 void cleanup(void) {
     for (size_t i = 0; i < g_all_devctx_count; i++) {
