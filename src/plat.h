@@ -231,6 +231,13 @@ static inline void va_pool_cleanup(void) {}
 #endif
 
 /* model_vbar.c */
+/* True on a thread while it is inside a hooked CUDA allocation. Whoever made
+ * that allocation may hold a lock, as PyTorch's allocator does, and a VBAR
+ * owner's page-out callback can need something that a thread waiting for that
+ * lock holds (Python's GIL), or can free into the same allocator. So no
+ * callback runs there: vbars_free() leaves VBARs that have one alone.
+ */
+extern _Thread_local bool vbars_inside_allocation;
 bool vbars_free(ssize_t size);
 SHARED_EXPORT
 uint64_t vbars_analyze(void *devctx, bool only_dirty);
