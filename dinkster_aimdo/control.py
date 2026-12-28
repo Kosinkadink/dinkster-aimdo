@@ -275,12 +275,16 @@ def trim_pool(device_id: int, shortfall: int) -> PoolTrim:
                        native library was built without the call
     failed             the driver refused a call; `released` is what was measured
 
+    RuntimeError is raised where the library, or this device in it, was not started.
+
     The caller sees to what the library cannot: that the thread's current context is the
     device's, and that no thread captures a CUDA graph on the device outside an
     allocation graph of this library. A device that another job is running on gives up
     working memory that job will ask for again.
     """
     shortfall = int(shortfall)
+    if lib is None:
+        raise RuntimeError("dinkster-aimdo is not initialized")
     devctx = get_devctx(device_id)
     if shortfall <= 0:
         return PoolTrim(0, 0, "not_needed")

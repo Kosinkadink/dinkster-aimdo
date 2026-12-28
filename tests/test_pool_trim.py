@@ -70,6 +70,10 @@ class PoolTrimTests(unittest.TestCase):
                 control.trim_pool(0, shortfall)
         self.assertEqual(self.library.calls, [])
 
+    def test_refuses_a_library_that_was_not_started(self) -> None:
+        with mock.patch.object(control, "lib", None), self.assertRaises(RuntimeError):
+            control.trim_pool(1, MIB)
+
 
 if __name__ == "__main__":
     unittest.main()
