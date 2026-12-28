@@ -125,6 +125,8 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
     return do_free;
 }
 
+_Thread_local bool vbars_inside_allocation;
+
 bool vbars_free(ssize_t size) {
     size_t pages_needed;
     bool dirty = false;
@@ -141,6 +143,9 @@ bool vbars_free(ssize_t size) {
 
     for (ModelVBAR *i = lowest_priority.higher; pages_needed && i != &highest_priority;
          i = i->higher) {
+        if (vbars_inside_allocation && i->pageout_callback) {
+            continue;
+        }
         for (;pages_needed && i->watermark > i->watermark_limit; i->watermark--) {
             if (!dirty) {
                 /* CUDA graph callers must pre-synchronize and pin every VBAR page
@@ -236,7 +241,10 @@ static inline void insert_vbar_last(ModelVBAR *mv) {
     lowest_priority.higher = mv;
 }
 
-/* The optional callback completes writeback before returning. No VBAR reentry. */
+/* The optional callback completes writeback before returning. No VBAR reentry.
+ * It is called only inside VBAR calls its owner makes. A CUDA allocation that
+ * needs room does not page out a VBAR that has one.
+ */
 SHARED_EXPORT
 void *vbar_allocate(void *devctx, uint64_t size, int device,
                     bool (*pageout_callback)(uint64_t, uint64_t)) {

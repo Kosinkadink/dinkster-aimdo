@@ -67,13 +67,19 @@ cuda.cuMemAlloc_v2.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t]
 cuda.cuMemAlloc_v2.restype = ctypes.c_int
 cuda.cuMemAllocAsync.argtypes = [ctypes.POINTER(ctypes.c_uint64), ctypes.c_size_t, ctypes.c_void_p]
 cuda.cuMemAllocAsync.restype = ctypes.c_int
+cuda.cuMemFree_v2.argtypes = [ctypes.c_uint64]
+cuda.cuMemFree_v2.restype = ctypes.c_int
+cuda.cuMemFreeAsync.argtypes = [ctypes.c_uint64, ctypes.c_void_p]
+cuda.cuMemFreeAsync.restype = ctypes.c_int
 stream = torch.cuda.current_stream()
 headroom = aimdo.get_simple_vram_headroom()
 
 for operation in ("watermark", "free_memory", "unpin", "fault", "grow", "malloc", "malloc_async", "graph_small", "graph_large"):
     failed = True
+    attempts = []
 
     def pageout(offset, length):
+        attempts.append(offset)
         if failed:
             raise OSError("injected writeback failure")
 
@@ -112,7 +118,13 @@ for operation in ("watermark", "free_memory", "unpin", "fault", "grow", "malloc"
             else:
                 amount = PAGE if operation == "graph_large" else 1024
                 result = cuda.cuMemAllocAsync(ctypes.byref(pointer), amount, stream.cuda_stream)
-            assert result == 999 and pointer.value == 0, (operation, result, pointer.value)
+            # A CUDA allocation never runs the callback: its caller may hold a lock. It leaves
+            # this VBAR's pages alone and goes ahead.
+            assert result == 0 and pointer.value not in (0, 123) and not attempts, (operation, result, pointer.value, attempts)
+            if operation == "malloc":
+                assert cuda.cuMemFree_v2(pointer) == 0
+            else:
+                assert cuda.cuMemFreeAsync(pointer, stream.cuda_stream) == 0
             action = None
     if action is not None:
         try:
@@ -121,6 +133,7 @@ for operation in ("watermark", "free_memory", "unpin", "fault", "grow", "malloc"
             pass
         else:
             raise AssertionError(f"{operation}: writeback error was lost")
+        assert attempts, operation
     aimdo.set_simple_vram_headroom(headroom)
     if graph is not None:
         graph.abort()

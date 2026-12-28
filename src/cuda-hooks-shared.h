@@ -22,7 +22,12 @@ static CUresult (CUDAAPI *true_cuMemFreeAsync)(CUdeviceptr, CUstream);
 static CUresult (CUDAAPI *true_cuMemFreeAsync_ptsz)(CUdeviceptr, CUstream);
 
 static CUresult CUDAAPI aimdo_cuMemAlloc_v2(CUdeviceptr *dptr, size_t size) {
-    return aimdo_cuda_malloc(dptr, size, true_cuMemAlloc_v2);
+    CUresult result;
+
+    vbars_inside_allocation = true;
+    result = aimdo_cuda_malloc(dptr, size, true_cuMemAlloc_v2);
+    vbars_inside_allocation = false;
+    return result;
 }
 
 static CUresult CUDAAPI aimdo_cuMemFree_v2(CUdeviceptr dptr) {
@@ -30,11 +35,21 @@ static CUresult CUDAAPI aimdo_cuMemFree_v2(CUdeviceptr dptr) {
 }
 
 static CUresult CUDAAPI aimdo_cuMemAllocAsync(CUdeviceptr *dptr, size_t size, CUstream hStream) {
-    return aimdo_cuda_malloc_async(dptr, size, hStream, true_cuMemAllocAsync);
+    CUresult result;
+
+    vbars_inside_allocation = true;
+    result = aimdo_cuda_malloc_async(dptr, size, hStream, true_cuMemAllocAsync);
+    vbars_inside_allocation = false;
+    return result;
 }
 
 static CUresult CUDAAPI aimdo_cuMemAllocAsync_ptsz(CUdeviceptr *dptr, size_t size, CUstream hStream) {
-    return aimdo_cuda_malloc_async(dptr, size, hStream, true_cuMemAllocAsync_ptsz);
+    CUresult result;
+
+    vbars_inside_allocation = true;
+    result = aimdo_cuda_malloc_async(dptr, size, hStream, true_cuMemAllocAsync_ptsz);
+    vbars_inside_allocation = false;
+    return result;
 }
 
 static CUresult CUDAAPI aimdo_cuMemFreeAsync(CUdeviceptr dptr, CUstream hStream) {

@@ -52,7 +52,11 @@ if lib is not None:
 
 class ModelVBAR:
     def __init__(self, size, device, pageout_callback=None):
-        """The optional callback completes writeback before returning, without reentering VBAR APIs."""
+        """The optional callback completes writeback before returning, without reentering VBAR APIs.
+
+        It runs only inside calls made on a VBAR. A CUDA allocation that needs room, PyTorch's
+        included, never pages out a VBAR that has one: its pages stay until a VBAR call frees them.
+        """
         def invoke(offset, size):
             try:
                 pageout_callback(offset, size)
