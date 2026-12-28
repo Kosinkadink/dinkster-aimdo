@@ -303,7 +303,7 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
         CHECK_CU(cuMemUnmap(vaddr, VBAR_PAGE_SIZE));
         unmap_workaround(vaddr, VBAR_PAGE_SIZE);
         CHECK_CU(cuMemRelease(rp->handle));
-        vram_usage_add(-(ssize_t)VBAR_PAGE_SIZE);
+        vram_usage_add(-(ssize_t)VBAR_PAGE_SIZE, true);
         rp->handle = 0;
         mv->resident_count--;
     }
@@ -660,7 +660,7 @@ static int fault(ModelVBAR *mv, uint64_t offset, uint64_t size, uint32_t *signat
         log(VERBOSE, "VBAR needs to allocate VRAM for page %d\n", (int)page_nr);
 
         if (budget_deficit(VBAR_PAGE_SIZE) > 0 ||
-            (err = three_stooges(vaddr, VBAR_PAGE_SIZE, mv->device, &rp->handle)) != CUDA_SUCCESS) {
+            (err = three_stooges(vaddr, VBAR_PAGE_SIZE, mv->device, &rp->handle, true)) != CUDA_SUCCESS) {
             if (err != CUDA_ERROR_OUT_OF_MEMORY) {
                 log(AIMDO_LOG_ERROR, "VRAM Allocation failed (non OOM)\n");
                 return VBAR_FAULT_ERROR;
@@ -673,7 +673,7 @@ static int fault(ModelVBAR *mv, uint64_t offset, uint64_t size, uint32_t *signat
                 log(DEBUG, "VBAR allocation cancelled due to backup-free watermark reduction\n");
                 return VBAR_FAULT_OOM;
             }
-            if ((err = three_stooges(vaddr, VBAR_PAGE_SIZE, mv->device, &rp->handle)) != CUDA_SUCCESS) {
+            if ((err = three_stooges(vaddr, VBAR_PAGE_SIZE, mv->device, &rp->handle, true)) != CUDA_SUCCESS) {
                 bool exhausted = err == CUDA_ERROR_OUT_OF_MEMORY;
 
                 log(exhausted ? INFO : AIMDO_LOG_ERROR, "VRAM Allocation failed (%s)\n", exhausted ? "OOM" : "error");

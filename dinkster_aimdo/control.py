@@ -123,6 +123,12 @@ def init(implementation: str | None = None, simple_vram_headroom: int | None = N
     lib.get_total_vram_usage.argtypes = [ctypes.c_void_p]
     lib.get_total_vram_usage.restype = ctypes.c_uint64
 
+    lib.get_non_vbar_vram_usage.argtypes = [ctypes.c_void_p] + [ctypes.POINTER(ctypes.c_uint64)] * 3
+    lib.get_non_vbar_vram_usage.restype = None
+
+    lib.reset_non_vbar_vram_peak.argtypes = [ctypes.c_void_p]
+    lib.reset_non_vbar_vram_peak.restype = None
+
     lib.aimdo_analyze.argtypes = [ctypes.c_void_p]
 
     lib.set_simple_vram_headroom.argtypes = [ctypes.c_int64]
@@ -284,3 +290,21 @@ def get_total_vram_usage():
     if lib is None:
         return 0
     return sum(lib.get_total_vram_usage(devctx) for devctx in devctxs)
+
+def get_non_vbar_vram_usage(device_id: int):
+    """Returns (current, baseline, peak) in bytes for a device.
+
+    They count the device memory the library accounts for the whole process that is
+    not a VBAR's resident pages: PyTorch's and other callers' CUDA allocations, VRAM
+    buffers and captured graphs' pages. `peak` is the most that has been since
+    reset_non_vbar_vram_peak(), or since the device was initialized, and `baseline`
+    what it was at that reset. The three are read at one instant. PyTorch's
+    allocations are in them, so they are not to be added to PyTorch's own counters.
+    """
+    values = [ctypes.c_uint64() for _ in range(3)]
+    lib.get_non_vbar_vram_usage(get_devctx(device_id), *(ctypes.byref(value) for value in values))
+    return tuple(value.value for value in values)
+
+def reset_non_vbar_vram_peak(device_id: int):
+    """Starts a device's peak again from what is counted now, which becomes the baseline."""
+    lib.reset_non_vbar_vram_peak(get_devctx(device_id))

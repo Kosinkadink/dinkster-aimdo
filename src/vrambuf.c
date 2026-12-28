@@ -119,7 +119,7 @@ int vrambuf_grow_status(void *arg, size_t required_size) {
         if (to_allocate > VRAM_CHUNK_SIZE) {
             to_allocate = VRAM_CHUNK_SIZE;
         }
-        if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle)) != CUDA_SUCCESS) {
+        if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle, false)) != CUDA_SUCCESS) {
             if (err != CUDA_ERROR_OUT_OF_MEMORY) {
                 log(AIMDO_LOG_ERROR, "VRAM Allocation failed (non OOM)\n");
                 return err;
@@ -128,7 +128,7 @@ int vrambuf_grow_status(void *arg, size_t required_size) {
             if (!vbars_free(VRAM_CHUNK_SIZE)) {
                 return CUDA_ERROR_UNKNOWN;
             }
-            if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle)) != CUDA_SUCCESS) {
+            if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle, false)) != CUDA_SUCCESS) {
                 bool is_oom = err == CUDA_ERROR_OUT_OF_MEMORY;
                 log(is_oom ? INFO : AIMDO_LOG_ERROR, "VRAM Allocation failed (%s)\n", is_oom ? "OOM" : "error");
                 return err;
@@ -175,7 +175,7 @@ bool vrambuf_destroy(void *arg) {
         CHECK_CU(cuMemRelease(buf->handles[i]));
     }
 
-    vram_usage_add(-(ssize_t)buf->allocated);
+    vram_usage_add(-(ssize_t)buf->allocated, false);
 
 #if defined(__HIP_PLATFORM_AMD__) && defined(_WIN32)
     /* VRAM freed; keep the VA reservation and park it for reuse. */

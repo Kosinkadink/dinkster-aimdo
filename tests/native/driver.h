@@ -29,6 +29,8 @@ bool init(const int *cuda_device_ids, const uint64_t *extra_vram_headrooms, size
 void cleanup(void);
 void *get_devctx(int device_id);
 uint64_t get_total_vram_usage(void *devctx);
+void get_non_vbar_vram_usage(void *devctx, uint64_t *current, uint64_t *baseline, uint64_t *peak);
+void reset_non_vbar_vram_peak(void *devctx);
 void *vbar_allocate(void *devctx, uint64_t size, int device, bool (*pageout)(uint64_t, uint64_t));
 void vbar_free(void *devctx, void *vbar);
 uint64_t vbar_get(void *devctx, void *vbar);
