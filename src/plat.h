@@ -114,7 +114,6 @@ typedef unsigned long long ull;
 
 enum DebugLevels {
     __NONE__ = -1,
-    /* Default to everything so if python itegration is hosed, we see prints. */
     ALL = 0,
     CRITICAL,
     AIMDO_LOG_ERROR,
