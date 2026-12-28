@@ -9,6 +9,8 @@ This project is a pytorch VRAM allocator that implements on-demand offloading of
 * **CUDA 12.8+** (Nvidia) / **ROCm 7+** (AMD)
 * **Windows 11+** / **Linux** as per python ManyLinux support
 
+Published wheels carry the CUDA library only. The HIP backend stays in the source and is built on request: on Linux `AIMDO_BUILD_ROCM=1 scripts/build-linux-aimdo.sh` also builds `aimdo_rocm.so`; on Windows compile `src-hip/dispatch.c` in place of `src-cuda/dispatch.c` with `/D__HIP_PLATFORM_AMD__` into `aimdo_rocm.dll`.
+
 ---
 
 ## How it works:

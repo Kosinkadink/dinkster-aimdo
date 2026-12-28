@@ -99,11 +99,17 @@ gcc -shared -o "$CUDA_OUTPUT_PATH" -fPIC -O2 -g -pthread \
     $FUNCHOOK_LIBS \
     -ldl
 
-# shellcheck disable=SC2086
-gcc -shared -o "$ROCM_OUTPUT_PATH" -fPIC -O2 -g -pthread \
-    -D__HIP_PLATFORM_AMD__ \
-    ${AIMDO_EXTRA_CFLAGS:-} \
-    "$ROOT_DIR"/src/*.c "$ROOT_DIR"/src-hip/dispatch.c "$ROOT_DIR"/src-posix/*.c \
-    -I"$ROOT_DIR/src" -I"$FUNCHOOK_SRC/include" \
-    $FUNCHOOK_LIBS \
-    -ldl
+# The HIP library is built only on request. Without it a library left by an earlier build
+# is removed, so a wheel packaged from this tree carries the CUDA library alone.
+if [ "${AIMDO_BUILD_ROCM:-0}" = "1" ]; then
+    # shellcheck disable=SC2086
+    gcc -shared -o "$ROCM_OUTPUT_PATH" -fPIC -O2 -g -pthread \
+        -D__HIP_PLATFORM_AMD__ \
+        ${AIMDO_EXTRA_CFLAGS:-} \
+        "$ROOT_DIR"/src/*.c "$ROOT_DIR"/src-hip/dispatch.c "$ROOT_DIR"/src-posix/*.c \
+        -I"$ROOT_DIR/src" -I"$FUNCHOOK_SRC/include" \
+        $FUNCHOOK_LIBS \
+        -ldl
+else
+    rm -f "$ROCM_OUTPUT_PATH"
+fi
