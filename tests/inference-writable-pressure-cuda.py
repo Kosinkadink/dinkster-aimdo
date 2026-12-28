@@ -52,6 +52,7 @@ import torch
 import comfy_aimdo.control as aimdo
 
 assert aimdo.init("cuda") and aimdo.init_device(0)
+aimdo.set_log_warning()  # At the default level every allocation's trace line enters Python inside the hook.
 import comfy_aimdo.model_vbar
 from dinkster_inference import memory_management, model_management, model_patcher, model_prefetch, ops, utils
 
