@@ -1,5 +1,6 @@
 import os
 import ctypes
+import typing
 import platform
 from pathlib import Path
 import logging
@@ -164,6 +165,11 @@ def init(implementation: str | None = None, simple_vram_headroom: int | None = N
     lib.malloc_graph_destroy.argtypes = [ctypes.c_void_p]
     lib.malloc_graph_destroy.restype = None
 
+    # A library built without it still starts; trim_pool() then says "unsupported".
+    if hasattr(lib, "aimdo_pool_trim"):
+        lib.aimdo_pool_trim.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64)]
+        lib.aimdo_pool_trim.restype = ctypes.c_int
+
     if simple_vram_headroom is not None:
         lib.set_simple_vram_headroom(int(simple_vram_headroom))
     lib.set_nvml_pressure(bool(nvml_pressure))
@@ -227,6 +233,63 @@ def get_devctx(device_id: int):
     if devctx:
         return devctx
     raise RuntimeError(f"dinkster-aimdo device {device_id} is not initialized")
+
+class PoolTrim(typing.NamedTuple):
+    """What trim_pool() did. Memory came back only where `released` is positive."""
+
+    released: int
+    cached: int
+    status: str
+
+
+# aimdo_pool_trim() in src/control.c.
+_POOL_TRIM_STATUS = ("trimmed", "not_needed", "nothing_cached", "capturing", "wrong_context", "inside_allocation", "unsupported", "failed",
+                     "nothing_released")
+
+
+def trim_pool(device_id: int, shortfall: int) -> PoolTrim:
+    """Give cached PyTorch memory of one device back to the driver.
+
+    For a caller that is `shortfall` bytes short of driver memory on `device_id`, as
+    torch.cuda.mem_get_info reports it. PyTorch's cudaMallocAsync backend keeps freed
+    memory in the device's default memory pool for its own reuse, where neither a VBAR
+    nor a VRAM buffer can use it. The pool is asked once, to keep what is in use and of
+    the rest all but the shortfall. It gives back whole blocks, so it can give back
+    less than the shortfall; the rest of what it keeps is never trimmed to make up.
+
+    Only this device is touched, and nothing of PyTorch is called. The device is waited
+    for first, as torch.cuda.synchronize(device_id) does, with no lock of the library
+    held. `released` is by how much the pool's reservation fell and `cached` what it
+    still keeps for reuse, in bytes, both read from the pool. `status` is:
+
+    trimmed            memory was given back
+    not_needed         the shortfall is not positive
+    nothing_cached     the pool keeps nothing that it could give back
+    nothing_released   the pool gave nothing back: what it keeps is in blocks larger
+                       than the shortfall
+    capturing          an allocation graph is active on the device, on some thread;
+                       nothing is trimmed while a CUDA graph may be captured
+    wrong_context      the calling thread's current CUDA context is not this device's
+    inside_allocation  called from inside a CUDA allocation or a page-out callback
+    unsupported        the driver has no memory pools, the backend is not CUDA, or the
+                       native library was built without the call
+    failed             the driver refused a call; `released` is what was measured
+
+    The caller sees to what the library cannot: that the thread's current context is the
+    device's, and that no thread captures a CUDA graph on the device outside an
+    allocation graph of this library. A device that another job is running on gives up
+    working memory that job will ask for again.
+    """
+    shortfall = int(shortfall)
+    devctx = get_devctx(device_id)
+    if shortfall <= 0:
+        return PoolTrim(0, 0, "not_needed")
+    if not hasattr(lib, "aimdo_pool_trim"):
+        return PoolTrim(0, 0, "unsupported")
+    released, cached = ctypes.c_uint64(0), ctypes.c_uint64(0)
+    status = lib.aimdo_pool_trim(devctx, shortfall, ctypes.byref(released), ctypes.byref(cached))
+    return PoolTrim(released.value, cached.value, _POOL_TRIM_STATUS[status])
+
 
 def set_simple_vram_headroom(headroom: int):
     """Set the VRAM the simple budget keeps free, in bytes.

@@ -74,6 +74,10 @@ static inline bool callbacks_allowed(void) {
     return !vbars_inside_allocation && !callback_device;
 }
 
+bool vbars_callbacks_allowed(void) {
+    return callbacks_allowed();
+}
+
 static inline void state_enter(void *devctx) {
     set_devctx((AimdoContext *)devctx);
     mutex_lock(vbars_lock);

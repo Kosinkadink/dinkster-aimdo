@@ -208,6 +208,104 @@ uint64_t get_total_vram_usage(void *devctx) {
     return vram_usage();
 }
 
+/* aimdo_pool_trim() */
+#define POOL_TRIM_TRIMMED           0
+#define POOL_TRIM_NOT_NEEDED        1
+#define POOL_TRIM_NOTHING_CACHED    2
+#define POOL_TRIM_CAPTURING         3
+#define POOL_TRIM_WRONG_CONTEXT     4
+#define POOL_TRIM_INSIDE_ALLOCATION 5
+#define POOL_TRIM_UNSUPPORTED       6
+#define POOL_TRIM_FAILED            7
+#define POOL_TRIM_NOTHING_RELEASED  8
+
+static bool pool_sizes(CUmemoryPool pool, cuuint64_t *reserved, cuuint64_t *used) {
+    return CHECK_CU(cuMemPoolGetAttribute(pool, CU_MEMPOOL_ATTR_RESERVED_MEM_CURRENT, reserved)) &&
+           CHECK_CU(cuMemPoolGetAttribute(pool, CU_MEMPOOL_ATTR_USED_MEM_CURRENT, used));
+}
+
+/* Gives memory that one device's default memory pool keeps for reuse back to
+ * the driver, for a caller that is `shortfall` bytes short of driver memory
+ * there. PyTorch's cudaMallocAsync backend allocates from that pool and never
+ * lets it shrink, and what the pool keeps is room for PyTorch alone: a VBAR
+ * page or a VRAM buffer cannot use it.
+ *
+ * The pool is asked once, to keep what is in use and of the rest all but the
+ * shortfall. It gives back whole blocks, so it can give back less than the
+ * shortfall, or nothing where every block it keeps is larger; the rest is
+ * never trimmed to make up for that. `released` is by how much the pool's
+ * reservation fell, as the pool reports it, and `cached` what it keeps for
+ * reuse afterwards.
+ *
+ * Only frees that have completed can be released, so the device is waited for
+ * first, with no lock of the library held: every other thread goes on. Nothing
+ * else of the library's changes but the budget poll, which is taken again once
+ * memory was released, so that nothing is evicted for room that is there now.
+ *
+ * Nothing is trimmed, and the result says why:
+ * - on a thread inside a CUDA allocation or a page-out callback, where the
+ *   allocator's lock or a VBAR's pages are in use;
+ * - while an allocation graph is active on the device, on any thread: the
+ *   device must not be waited for while a graph is captured;
+ * - on a thread whose current context is not this device's, since the wait is
+ *   for the current context;
+ * - where the driver has no memory pools.
+ */
+SHARED_EXPORT
+int aimdo_pool_trim(void *devctx, uint64_t shortfall, uint64_t *released, uint64_t *cached) {
+    cuuint64_t reserved = 0, used = 0, before, after;
+    CUmemoryPool pool = NULL;
+    CUdevice device, current;
+    bool failed;
+
+    *released = *cached = 0;
+    set_devctx((AimdoContext *)devctx);
+
+    if (!cuDeviceGetDefaultMemPool || !cuMemPoolGetAttribute || !cuMemPoolTrimTo) {
+        return POOL_TRIM_UNSUPPORTED;
+    }
+    if (!shortfall) {
+        return POOL_TRIM_NOT_NEEDED;
+    }
+    if (!vbars_callbacks_allowed()) {
+        return POOL_TRIM_INSIDE_ALLOCATION;
+    }
+    if (malloc_graph_device_active()) {
+        return POOL_TRIM_CAPTURING;
+    }
+    if (cuDeviceGet(&device, g_devctx->_device_id) != CUDA_SUCCESS ||
+        cuCtxGetDevice(&current) != CUDA_SUCCESS || current != device) {
+        return POOL_TRIM_WRONG_CONTEXT;
+    }
+    if (!CHECK_CU(cuDeviceGetDefaultMemPool(&pool, device)) || !CHECK_CU(cuCtxSynchronize())) {
+        return POOL_TRIM_FAILED;
+    }
+    /* A graph can have begun during the wait. */
+    if (malloc_graph_device_active()) {
+        return POOL_TRIM_CAPTURING;
+    }
+    if (!pool_sizes(pool, &reserved, &used)) {
+        return POOL_TRIM_FAILED;
+    }
+    before = after = reserved;
+    if (reserved <= used) {
+        return POOL_TRIM_NOTHING_CACHED;
+    }
+
+    failed = !CHECK_CU(cuMemPoolTrimTo(pool, (size_t)MAX(used, reserved - MIN(reserved, shortfall)))) ||
+             !pool_sizes(pool, &after, &used);
+
+    *released = before - MIN(before, after);
+    *cached = after - MIN(after, used);
+    /* Also where the pool could not be read afterwards: it may have given memory back. */
+    if (*released || failed) {
+        budget_poll_again();
+    }
+    log(DEBUG, "%s: device %d short of %zu MB, pool gave back %zu MB and keeps %zu MB for reuse\n", __func__,
+        g_devctx->_device_id, (size_t)(shortfall / M), (size_t)(*released / M), (size_t)(*cached / M));
+    return failed ? POOL_TRIM_FAILED : *released ? POOL_TRIM_TRIMMED : POOL_TRIM_NOTHING_RELEASED;
+}
+
 SHARED_EXPORT
 void cleanup(void) {
     for (size_t i = 0; i < g_all_devctx_count; i++) {
