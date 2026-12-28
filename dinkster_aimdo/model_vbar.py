@@ -82,6 +82,9 @@ class ModelVBAR:
                 return False
 
         self._pageout_callback = PageoutCallback(invoke) if pageout_callback is not None else PageoutCallback()
+        # A CUDA allocation leaves alone a VBAR that has a callback and is not declared complete.
+        self._left_to_callback = pageout_callback is not None
+        self._writeback_complete = False
         self._devctx = control.get_devctx(device)
         self._ptr = lib.vbar_allocate(self._devctx, int(size), device, self._pageout_callback)
         if not self._ptr:
@@ -184,6 +187,17 @@ class ModelVBAR:
         the registered tensors and the callback is not called there.
         """
         lib.vbar_writeback_complete(self._devctx, self._ptr, bool(complete))
+        self._writeback_complete = bool(complete)
+
+    def evicted_by_allocations(self):
+        """Whether a CUDA allocation that needs room may take this VBAR's pages: always
+        without a page-out callback, and with one only after set_writeback_complete().
+
+        loaded_size() and vbars_analyze() count the pages either way. Whoever sizes work from
+        them asks this first: pages an allocation leaves are room only once a VBAR call has
+        freed them.
+        """
+        return not self._left_to_callback or self._writeback_complete
 
     def loaded_size(self):
         return lib.vbar_loaded_size(self._devctx, self._ptr)

@@ -51,6 +51,9 @@ class FakeVBARLibrary:
     def vbar_free_memory(self, devctx: object, ptr: int, size: int) -> int:
         return size if self.pageout_callback(0, size) else -1
 
+    def vbar_writeback_complete(self, devctx: object, ptr: int, complete: bool) -> None:
+        self.writeback_complete = complete
+
     def vbar_free(self, devctx: object, ptr: int) -> None:
         pass
 
@@ -144,6 +147,22 @@ class ModelVBARPageoutTests(unittest.TestCase):
         make_vbar(library)
 
         self.assertFalse(library.pageout_callback)
+
+    def test_says_whether_an_allocation_may_take_its_pages(self) -> None:
+        # Without a callback always; with one only while its writebacks are declared complete.
+        library = FakeVBARLibrary()
+        plain = make_vbar(library)
+        writable = make_vbar(library, lambda offset, size: None)
+        with mock.patch.object(model_vbar, "lib", library):
+            self.assertTrue(plain.evicted_by_allocations())
+            plain.set_writeback_complete(False)
+            self.assertTrue(plain.evicted_by_allocations())
+
+            self.assertFalse(writable.evicted_by_allocations())
+            writable.set_writeback_complete()
+            self.assertTrue(writable.evicted_by_allocations())
+            writable.set_writeback_complete(False)
+            self.assertFalse(writable.evicted_by_allocations())
 
 
 if __name__ == "__main__":
