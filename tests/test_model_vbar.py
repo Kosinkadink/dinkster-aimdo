@@ -13,7 +13,8 @@ class FakeVBARLibrary:
         self.page_counts: list[int] = []
         self.residency_types: list[weakref.ReferenceType[type]] = []
 
-    def vbar_allocate(self, devctx: object, size: int, device: int) -> int:
+    def vbar_allocate(self, devctx: object, size: int, device: int, pageout_callback: object) -> int:
+        self.pageout_callback = pageout_callback
         return 1
 
     def vbar_get(self, devctx: object, ptr: int) -> int:
