@@ -52,8 +52,8 @@ def build_manifest(
             raise ValueError(f"invalid dinkster-aimdo wheel filename: {wheel.name}")
         if match["version"] != version:
             raise ValueError(f"wheel version does not match release: {wheel.name}")
-        if match["python"] != "cp39" or match["abi"] != "abi3":
-            raise ValueError(f"wheel does not use the cp39 stable ABI: {wheel.name}")
+        if match["python"] != "cp312" or match["abi"] != "abi3":
+            raise ValueError(f"wheel does not use the cp312 stable ABI: {wheel.name}")
         platform_tags = match["platform"].split(".")
         platform_group = next(
             (

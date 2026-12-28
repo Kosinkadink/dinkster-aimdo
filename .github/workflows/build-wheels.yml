@@ -124,7 +124,7 @@ jobs:
         env:
           CIBW_MANYLINUX_X86_64_IMAGE: custom-cuda-builder
           CIBW_MANYLINUX_AARCH64_IMAGE: custom-cuda-builder
-          CIBW_BUILD: ${{ matrix.platform == 'linux' && format('cp39-manylinux_{0}', matrix.arch) || format('cp39-win_{0}', matrix.arch) }}
+          CIBW_BUILD: ${{ matrix.platform == 'linux' && format('cp312-manylinux_{0}', matrix.arch) || format('cp312-win_{0}', matrix.arch) }}
           CIBW_BEFORE_BUILD_LINUX: bash ./scripts/build-linux-aimdo.sh
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --exclude libcuda.so.1 -w {dest_dir} {wheel}"
 
@@ -134,9 +134,40 @@ jobs:
           name: wheels-${{ matrix.platform }}-${{ matrix.arch }}
           path: ./wheelhouse/*.whl
 
+  python_range:
+    name: Install the ${{ matrix.wheel }} wheel on Python ${{ matrix.python }}
+    needs: build_wheels
+    runs-on: ${{ matrix.runs_on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        wheel: [linux-x86_64, windows-amd64, none]
+        python: ['3.11', '3.12', '3.13', '3.14']
+        include:
+          - wheel: linux-x86_64
+            runs_on: ubuntu-latest
+            kind: native
+          - wheel: windows-amd64
+            runs_on: windows-latest
+            kind: native
+          - wheel: none
+            runs_on: ubuntu-latest
+            kind: stub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: wheels-${{ matrix.wheel }}
+          path: dist
+      - name: Install the wheel, or see it refused below Python 3.12
+        run: python scripts/check_wheel_python_range.py --kind ${{ matrix.kind }} dist
+
   dinkster_publish:
     name: Publish Dinkster to PyPI
-    needs: [build_wheels, release_contract]
+    needs: [build_wheels, release_contract, python_range]
     runs-on: ubuntu-latest
     if: github.repository == 'Kosinkadink/dinkster-aimdo' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: pypi
@@ -174,7 +205,7 @@ jobs:
 
   dinkster_release:
     name: Publish Dinkster native wheel release
-    needs: [build_wheels, release_contract]
+    needs: [build_wheels, release_contract, python_range]
     runs-on: ubuntu-latest
     if: github.repository == 'Kosinkadink/dinkster-aimdo' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:

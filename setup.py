@@ -9,9 +9,9 @@ class BinaryDistribution(Distribution):
         return os.path.exists("dinkster_aimdo/aimdo.so") or os.path.exists("dinkster_aimdo/aimdo.dll")
     def get_tag(self):
         t = super().get_tag()
-        return ("cp39", "abi3", t[2])
+        return ("cp312", "abi3", t[2])
 
 setup(
     distclass=BinaryDistribution,
-    options={"bdist_wheel": {"py_limited_api": "cp39"}},
+    options={"bdist_wheel": {"py_limited_api": "cp312"}},
 )

@@ -7,7 +7,7 @@ name = "dinkster-aimdo"
 dynamic = ["version"]
 description = "AI Model Dynamic Offloader for ComfyUI"
 readme= "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.12"
 authors = [{name = "rattus"}]
 
 [project.urls]

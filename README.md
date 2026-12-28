@@ -5,6 +5,7 @@ This project is a pytorch VRAM allocator that implements on-demand offloading of
 ## Support:
 
 * **Nvidia GPUs** (CUDA) **and AMD GPUs** (ROCm/HIP)
+* **Python 3.12+**
 * **PyTorch 2.8+**
 * **CUDA 12.8+** (Nvidia) / **ROCm 7+** (AMD)
 * **Windows 11+** / **Linux** as per python ManyLinux support
