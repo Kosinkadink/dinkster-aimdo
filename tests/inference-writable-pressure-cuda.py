@@ -11,8 +11,10 @@ pages and can keep only part of the read-only model on the device. Every value i
 and compared: the writable model's from wherever its write-back put them, the read-only
 model's from the device where it is resident and from its file where it is not.
 
---withhold-callback gives the writable model's VBAR no page-out callback. Its writes are
-then lost on eviction and the test must fail; it is the check that this test can fail.
+--withhold-callback gives the writable model's VBAR no page-out callback. An inference that
+registers its device copies with set_writeback() still passes: the library saves them. One
+that relies on the callback alone loses its writes on eviction and must fail, which is the
+check that this test can fail.
 """
 import argparse
 import importlib
