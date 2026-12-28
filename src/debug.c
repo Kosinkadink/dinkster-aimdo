@@ -2,12 +2,21 @@
 
 #include <stdarg.h>
 
-int log_level;
+/* Lines go to stderr, so the default is the lines worth a place there. */
+int log_level = WARNING;
 
 typedef void (*AimdoLogCallback)(int level, const char *message);
 
 static AimdoLogCallback log_callback;
 
+/* Without a callback, lines go to stderr. A callback runs on the thread that
+ * logs, under whatever that thread holds: inside a hooked CUDA allocation or
+ * free that is the caller's allocator lock. It must not wait for anything a
+ * thread waiting for that lock can hold, and must not allocate or free through
+ * that allocator. A callback that enters Python does both: it needs the GIL,
+ * which torch.cuda.memory_allocated() keeps while it waits for the allocator,
+ * and it can run a garbage collection that frees a CUDA tensor.
+ */
 SHARED_EXPORT
 void set_log_callback(AimdoLogCallback callback) {
     log_callback = callback;
