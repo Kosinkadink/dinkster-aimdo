@@ -37,8 +37,9 @@ def check_wheel(wheel: Path, kind: str) -> None:
     if REQUIRES_PYTHON not in info["METADATA"].splitlines():
         raise SystemExit(f"{wheel.name} does not declare {REQUIRES_PYTHON!r}")
     tags = [line for line in info["WHEEL"].splitlines() if line.startswith("Tag: ")]
-    if len(tags) != 1 or not tags[0].startswith(tag):
-        raise SystemExit(f"{wheel.name} has tags {tags}, expected one starting {tag!r}")
+    # A repaired Linux wheel names each platform it suits in a tag of its own.
+    if not tags or not all(line.startswith(tag) for line in tags):
+        raise SystemExit(f"{wheel.name} has tags {tags}, expected each to start {tag!r}")
     native = [name for name in names if name.endswith((".so", ".dll"))]
     if len(native) != native_count:
         raise SystemExit(f"{wheel.name} holds native libraries {native}, expected {native_count}")
@@ -82,7 +83,7 @@ def check_wheel(wheel: Path, kind: str) -> None:
     )
     if Path(imported).resolve().parent.parent != Path(location).resolve():
         raise SystemExit(f"imported {imported}, not the files installed under {location}")
-    print(f"installed on Python {sys.version.split()[0]}: {wheel.name}, {tags[0]}, {native}")
+    print(f"installed on Python {sys.version.split()[0]}: {wheel.name}, {tags}, {native}")
 
 
 def main() -> None:
