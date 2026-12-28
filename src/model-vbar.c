@@ -1,6 +1,8 @@
 #include "plat.h"
+#include "xfer-file.h"
 
 #define VBAR_PAGE_SIZE (32 << 20)
+#define WRITEBACK_BOUNCE_SIZE (16 << 20)
 
 #define VBAR_GET_PAGE_NR(x) ((x) / VBAR_PAGE_SIZE)
 #define VBAR_GET_PAGE_NR_UP(x) VBAR_GET_PAGE_NR((x) + VBAR_PAGE_SIZE - 1)
@@ -10,6 +12,19 @@ typedef struct ResidentPage {
     uint32_t pin_count;
     size_t serial;
 } ResidentPage;
+
+/* A range whose device copy is the only current copy of its owner's tensor.
+ * Before any page it touches is unmapped, the tensor is saved whole to its
+ * destination and the registration is dropped.
+ */
+typedef struct Writeback {
+    uint64_t offset;      /* Start of the range in the VBAR. */
+    uint64_t range;       /* Bytes of the VBAR the owner tracks residency for. */
+    uint64_t size;        /* Bytes of the tensor, from offset. */
+    void *host;           /* Destination in host memory, or NULL for the file. */
+    XferFileHandle file_handle;
+    uint64_t file_offset;
+} Writeback;
 
 typedef struct ModelVBAR {
     CUdeviceptr vbar;
@@ -25,6 +40,12 @@ typedef struct ModelVBAR {
     size_t resident_count;
     uint64_t pageout_size;
     bool (*pageout_callback)(uint64_t offset, uint64_t size);
+
+    Writeback *writebacks;
+    size_t nr_writebacks;
+    size_t max_writebacks;
+    /* The owner registers everything its callback would save. */
+    bool writebacks_complete;
 
     ResidentPage residency_map[1]; /* Must be last! */
 } ModelVBAR;
@@ -93,6 +114,64 @@ uint64_t vbars_analyze(void *devctx, bool only_dirty) {
     return (uint64_t)calculated_total_vram;
 }
 
+static bool writeback_save(ModelVBAR *mv, const Writeback *wb) {
+    CUdeviceptr source = mv->vbar + wb->offset;
+    size_t chunk = MIN(wb->size, (uint64_t)WRITEBACK_BOUNCE_SIZE);
+    uint8_t *bounce;
+    bool ok = true;
+
+    if (wb->host) {
+        return CHECK_CU(cuMemcpyDtoHAsync(wb->host, source, wb->size, NULL)) &&
+               CHECK_CU(cuCtxSynchronize());
+    }
+
+    if (!(bounce = malloc(chunk))) {
+        log(CRITICAL, "Host OOM\n");
+        return false;
+    }
+    for (uint64_t done = 0; ok && done < wb->size; done += chunk) {
+        size_t n = MIN(chunk, wb->size - done);
+
+        ok = CHECK_CU(cuMemcpyDtoHAsync(bounce, source + done, n, NULL)) &&
+             CHECK_CU(cuCtxSynchronize()) &&
+             xfer_file_write(wb->file_handle, wb->file_offset + done, bounce, n);
+    }
+    free(bounce);
+    return ok;
+}
+
+/* Saves every registered range that touches the page and that the owner did
+ * not save and clear itself. This also runs inside hooked CUDA allocations,
+ * under the lock of whoever allocates, so it calls nothing of the owner's: no
+ * callback, and none of its locks.
+ */
+static bool writeback_page(ModelVBAR *mv, size_t page_nr) {
+    uint64_t start = (uint64_t)page_nr * VBAR_PAGE_SIZE;
+    uint64_t end = start + VBAR_PAGE_SIZE;
+    bool synced = false;
+
+    for (size_t i = 0; i < mv->nr_writebacks;) {
+        Writeback *wb = &mv->writebacks[i];
+
+        if (wb->offset >= end || wb->offset + wb->range <= start) {
+            i++;
+            continue;
+        }
+        /* Also cover eviction while malloc-graph synchronization is paused. */
+        if (!synced && !CHECK_CU(cuCtxSynchronize())) {
+            return false;
+        }
+        synced = true;
+        if (!writeback_save(mv, wb)) {
+            log(AIMDO_LOG_ERROR, "VBAR %p: writeback failed offset=%llu size=%llu\n",
+                (void *)mv, (ull)wb->offset, (ull)wb->size);
+            return false;
+        }
+        *wb = mv->writebacks[--mv->nr_writebacks];
+    }
+    return true;
+}
+
 /* -1: writeback failed, 0: retained, 1: freed. */
 static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpin) {
     ResidentPage *rp = &mv->residency_map[page_nr];
@@ -100,7 +179,7 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
 
     do_free = do_free && rp->handle && (do_unpin || rp->pin_count == 0);
     if (do_free) {
-        if (mv->pageout_callback) {
+        if (mv->pageout_callback && !vbars_inside_allocation) {
             uint64_t offset = page_nr * VBAR_PAGE_SIZE;
             size_t size = MIN(VBAR_PAGE_SIZE, mv->pageout_size - offset);
             /* Also cover eviction while malloc-graph synchronization is paused. */
@@ -111,6 +190,9 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
             if (!mv->pageout_callback(offset, size)) {
                 return -1;
             }
+        }
+        if (!writeback_page(mv, page_nr)) {
+            return -1;
         }
         CHECK_CU(cuMemUnmap(vaddr, VBAR_PAGE_SIZE));
         unmap_workaround(vaddr, VBAR_PAGE_SIZE);
@@ -143,7 +225,7 @@ bool vbars_free(ssize_t size) {
 
     for (ModelVBAR *i = lowest_priority.higher; pages_needed && i != &highest_priority;
          i = i->higher) {
-        if (vbars_inside_allocation && i->pageout_callback) {
+        if (vbars_inside_allocation && i->pageout_callback && !i->writebacks_complete) {
             continue;
         }
         for (;pages_needed && i->watermark > i->watermark_limit; i->watermark--) {
@@ -241,9 +323,13 @@ static inline void insert_vbar_last(ModelVBAR *mv) {
     lowest_priority.higher = mv;
 }
 
-/* The optional callback completes writeback before returning. No VBAR reentry.
+/* The optional callback completes writeback before returning. The only VBAR
+ * calls it may make are vbar_writeback_set(), vbar_writeback_clear() and
+ * vbar_writeback_pending(): its page's registrations are read after it returns.
  * It is called only inside VBAR calls its owner makes. A CUDA allocation that
- * needs room does not page out a VBAR that has one.
+ * needs room does not page out a VBAR that has one, unless the owner registers
+ * what must be saved with vbar_writeback_set() and says so with
+ * vbar_writeback_complete().
  */
 SHARED_EXPORT
 void *vbar_allocate(void *devctx, uint64_t size, int device,
@@ -515,6 +601,8 @@ void vbar_free(void *devctx, void *vbar) {
     CHECK_CU(cuCtxSynchronize());
 
     mv->pageout_callback = NULL; /* Destruction discards rather than pages out. */
+    mv->nr_writebacks = 0;
+    free(mv->writebacks);
     for (uint64_t page_nr = 0; page_nr < mv->nr_pages; page_nr++) {
         mod1(mv, page_nr, true, true);
     }
@@ -522,6 +610,94 @@ void vbar_free(void *devctx, void *vbar) {
     CHECK_CU(cuMemAddressFree(mv->vbar, (size_t)mv->nr_pages * VBAR_PAGE_SIZE));
     CHECK_CU(cuCtxSynchronize());
     free(mv);
+}
+
+static Writeback *writeback_find(ModelVBAR *mv, uint64_t offset) {
+    for (size_t i = 0; i < mv->nr_writebacks; i++) {
+        if (mv->writebacks[i].offset == offset) {
+            return &mv->writebacks[i];
+        }
+    }
+    return NULL;
+}
+
+/* Registers [offset, offset + range) as holding the only current copy of a
+ * tensor of size bytes that starts at offset, or replaces its registration.
+ * Until it is cleared, the tensor is saved whole before any page of the range
+ * is unmapped, inside hooked CUDA allocations too: to host when given, else to
+ * the file at file_offset. The owner keeps the destination valid for as long.
+ * Every page of the range must be resident. False when the range is refused.
+ */
+SHARED_EXPORT
+bool vbar_writeback_set(void *devctx, void *vbar, uint64_t offset, uint64_t range, uint64_t size,
+                        void *host, uint64_t file_handle, uint64_t file_offset) {
+    ModelVBAR *mv = (ModelVBAR *)vbar;
+    Writeback *wb;
+
+    set_devctx((AimdoContext *)devctx);
+
+    if (!size || size > range || offset + range > (uint64_t)mv->nr_pages * VBAR_PAGE_SIZE) {
+        log(AIMDO_LOG_ERROR, "%s: bad range offset=%llu range=%llu size=%llu\n", __func__,
+            (ull)offset, (ull)range, (ull)size);
+        return false;
+    }
+    for (size_t page_nr = VBAR_GET_PAGE_NR(offset); page_nr < VBAR_GET_PAGE_NR_UP(offset + range); page_nr++) {
+        if (!mv->residency_map[page_nr].handle) {
+            log(AIMDO_LOG_ERROR, "%s: page %zu of the range is not resident\n", __func__, page_nr);
+            return false;
+        }
+    }
+
+    if (!(wb = writeback_find(mv, offset))) {
+        if (mv->nr_writebacks == mv->max_writebacks) {
+            size_t max_writebacks = mv->max_writebacks ? mv->max_writebacks * 2 : 64;
+            Writeback *writebacks = realloc(mv->writebacks, max_writebacks * sizeof(*writebacks));
+
+            if (!writebacks) {
+                log(CRITICAL, "Host OOM\n");
+                return false;
+            }
+            mv->writebacks = writebacks;
+            mv->max_writebacks = max_writebacks;
+        }
+        wb = &mv->writebacks[mv->nr_writebacks++];
+    }
+    *wb = (Writeback){ .offset = offset, .range = range, .size = size, .host = host,
+                       .file_handle = file_handle, .file_offset = file_offset };
+    return true;
+}
+
+/* The device copy is no longer the only current one, or is discarded. */
+SHARED_EXPORT
+void vbar_writeback_clear(void *devctx, void *vbar, uint64_t offset) {
+    ModelVBAR *mv = (ModelVBAR *)vbar;
+    Writeback *wb;
+
+    set_devctx((AimdoContext *)devctx);
+
+    if ((wb = writeback_find(mv, offset))) {
+        *wb = mv->writebacks[--mv->nr_writebacks];
+    }
+}
+
+/* The owner declares that every device copy its callback would save is also
+ * registered. A hooked CUDA allocation may then take the VBAR's pages: it saves
+ * the registered ranges and does not call the callback. VBAR calls still call
+ * the callback first, and save what it left registered.
+ */
+SHARED_EXPORT
+void vbar_writeback_complete(void *devctx, void *vbar, bool complete) {
+    set_devctx((AimdoContext *)devctx);
+
+    ((ModelVBAR *)vbar)->writebacks_complete = complete;
+}
+
+/* False once the range was saved because a page of it was unmapped. */
+SHARED_EXPORT
+bool vbar_writeback_pending(void *devctx, void *vbar, uint64_t offset) {
+    set_devctx((AimdoContext *)devctx);
+
+    return writeback_find((ModelVBAR *)vbar, offset) != NULL;
 }
 
 SHARED_EXPORT
