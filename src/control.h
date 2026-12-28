@@ -41,6 +41,8 @@ typedef struct AimdoContext {
     uint64_t _control_timestamp_last_check;
     void *_highest_priority; /* ModelVBAR * */
     void *_lowest_priority; /* ModelVBAR * */
+    void *_vbars_lock; /* Mutex */
+    void *_vbar_calls_lock; /* Mutex */
     bool _vbars_dirty;
     bool _allocations_dirty;
     bool _integrated_device;
@@ -83,6 +85,8 @@ bool set_devctx_for_current_cuda_device(void);
 #define deficit_sync                (g_devctx->_deficit_sync)
 #define highest_priority_p          (*(ModelVBAR **)&g_devctx->_highest_priority)
 #define lowest_priority_p           (*(ModelVBAR **)&g_devctx->_lowest_priority)
+#define vbars_lock                  ((Mutex)g_devctx->_vbars_lock)
+#define vbar_calls_lock             ((Mutex)g_devctx->_vbar_calls_lock)
 #define vbars_dirty                 (g_devctx->_vbars_dirty)
 #define allocations_dirty           (g_devctx->_allocations_dirty)
 #define integrated_device           (g_devctx->_integrated_device)

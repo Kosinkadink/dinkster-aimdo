@@ -195,7 +195,7 @@ void aimdo_analyze(void *devctx) {
 #else
     CHECK_CU(cuMemGetInfo(&free_bytes, &total_bytes));
 #endif
-    log(DEBUG, "  Aimdo Recorded Usage:  %7zu MB\n", total_vram_usage / M);
+    log(DEBUG, "  Aimdo Recorded Usage:  %7zu MB\n", (size_t)(vram_usage() / M));
     log(DEBUG, "  Device: %7zu MB / %7zu MB Free\n", free_bytes / M, total_bytes / M);
 
     vbars_analyze(devctx, true);
@@ -205,7 +205,7 @@ void aimdo_analyze(void *devctx) {
 SHARED_EXPORT
 uint64_t get_total_vram_usage(void *devctx) {
     set_devctx((AimdoContext *)devctx);
-    return total_vram_usage;
+    return vram_usage();
 }
 
 SHARED_EXPORT
@@ -215,9 +215,8 @@ void cleanup(void) {
         hostbuf_file_reader_cleanup();
         aimdo_wddm_cleanup();
         va_pool_cleanup();
+        vbars_cleanup();
         allocations_cleanup();
-
-        free(highest_priority_p); /* FIXME: move the model_vbar. */
     }
 
     free(g_all_devctxs);
@@ -248,6 +247,7 @@ bool init(const int *cuda_device_ids, const uint64_t *extra_vram_headrooms, size
         set_devctx(devctx);
 
         if (!allocations_init() ||
+            !vbars_init() ||
             !va_pool_init() ||
             !CHECK_CU(cuDeviceGet(&dev, cuda_device_ids[i])) ||
             !CHECK_CU(cuDeviceTotalMem(&vram_capacity, dev))) {

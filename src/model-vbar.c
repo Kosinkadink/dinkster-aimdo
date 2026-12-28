@@ -1,4 +1,5 @@
 #include "plat.h"
+#include "thread-plat.h"
 #include "xfer-file.h"
 
 #define VBAR_PAGE_SIZE (32 << 20)
@@ -46,9 +47,71 @@ typedef struct ModelVBAR {
     size_t max_writebacks;
     /* The owner registers everything its callback would save. */
     bool writebacks_complete;
+    /* Its callback is running, for a page that is unmapped once it returns. */
+    bool paging_out;
 
     ResidentPage residency_map[1]; /* Must be last! */
 } ModelVBAR;
+
+/* Two locks let any number of threads use a device.
+ *
+ * vbars_lock guards the state of the device's VBARs: their order, watermarks,
+ * residency, pins and registered ranges. A CUDA allocation that needs room
+ * takes it on whatever thread allocates, so it is never held while a page-out
+ * callback runs.
+ *
+ * vbar_calls_lock admits one VBAR call at a time, and is held across the
+ * callbacks the call runs. No thread waits for it inside a CUDA allocation.
+ * Such a thread can still get in while a callback runs: it leaves alone the
+ * VBAR being paged out, and takes its room from the others. A call that ran a
+ * callback checks afterwards what it relies on of any other VBAR.
+ */
+_Thread_local bool vbars_inside_allocation;
+/* The device whose page-out callback the thread is inside. */
+static _Thread_local AimdoContext *callback_device;
+
+static inline bool callbacks_allowed(void) {
+    return !vbars_inside_allocation && !callback_device;
+}
+
+static inline void state_enter(void *devctx) {
+    set_devctx((AimdoContext *)devctx);
+    mutex_lock(vbars_lock);
+}
+
+static inline void state_leave(void) {
+    mutex_unlock(vbars_lock);
+}
+
+/* Inside a callback the thread already has the device's VBAR calls to itself. */
+static inline void call_enter(void *devctx) {
+    set_devctx((AimdoContext *)devctx);
+    if (callback_device != g_devctx) {
+        mutex_lock(vbar_calls_lock);
+    }
+    mutex_lock(vbars_lock);
+}
+
+static inline void call_leave(void) {
+    mutex_unlock(vbars_lock);
+    if (callback_device != g_devctx) {
+        mutex_unlock(vbar_calls_lock);
+    }
+}
+
+bool vbars_init(void) {
+    g_devctx->_vbars_lock = mutex_create();
+    g_devctx->_vbar_calls_lock = mutex_create();
+    return vbars_lock && vbar_calls_lock;
+}
+
+void vbars_cleanup(void) {
+    mutex_destroy(vbars_lock);
+    mutex_destroy(vbar_calls_lock);
+    g_devctx->_vbars_lock = g_devctx->_vbar_calls_lock = NULL;
+    free(highest_priority_p);
+    highest_priority_p = NULL;
+}
 
 static inline void one_time_setup() {
     if (!highest_priority_p) {
@@ -74,6 +137,14 @@ static inline bool left_by_allocations(const ModelVBAR *mv) {
     return mv->pageout_callback && !mv->writebacks_complete;
 }
 
+/* Where no callback may run, vbars_free() also leaves alone a VBAR whose
+ * callback is running: the callback reads the VBAR's pages, and the call that
+ * runs it unmaps one of them next.
+ */
+static inline bool left_alone(const ModelVBAR *mv) {
+    return !callbacks_allowed() && (mv->paging_out || left_by_allocations(mv));
+}
+
 /* Returns the resident bytes a CUDA allocation that needs room can take: those
  * of every VBAR but the ones it leaves alone.
  */
@@ -82,10 +153,11 @@ uint64_t vbars_analyze(void *devctx, bool only_dirty) {
     size_t calculated_total_vram = 0;
     size_t left_vram = 0;
 
-    set_devctx((AimdoContext *)devctx);
+    state_enter(devctx);
 
     one_time_setup();
     if (only_dirty && !vbars_dirty) {
+        state_leave();
         return 0;
     }
     vbars_dirty = false;
@@ -129,6 +201,7 @@ uint64_t vbars_analyze(void *devctx, bool only_dirty) {
 
     log(DEBUG, "Total VRAM for VBARs: %zu MB, and %zu MB that allocations leave\n",
         calculated_total_vram / M, left_vram / M);
+    state_leave();
     return (uint64_t)calculated_total_vram;
 }
 
@@ -159,9 +232,9 @@ static bool writeback_save(ModelVBAR *mv, const Writeback *wb) {
 }
 
 /* Saves every registered range that touches the page and that the owner did
- * not save and clear itself. This also runs inside hooked CUDA allocations,
- * under the lock of whoever allocates, so it calls nothing of the owner's: no
- * callback, and none of its locks.
+ * not save and clear itself. This also runs inside CUDA allocations, under the
+ * lock of whoever allocates, so it calls nothing of the owner's: no callback,
+ * and none of its locks.
  */
 static bool writeback_page(ModelVBAR *mv, size_t page_nr) {
     uint64_t start = (uint64_t)page_nr * VBAR_PAGE_SIZE;
@@ -197,15 +270,30 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
 
     do_free = do_free && rp->handle && (do_unpin || rp->pin_count == 0);
     if (do_free) {
-        if (mv->pageout_callback && !vbars_inside_allocation) {
+        if (mv->pageout_callback && callbacks_allowed()) {
             uint64_t offset = page_nr * VBAR_PAGE_SIZE;
             size_t size = MIN(VBAR_PAGE_SIZE, mv->pageout_size - offset);
+            AimdoContext *devctx = g_devctx;
+            bool saved;
+
             /* Also cover eviction while malloc-graph synchronization is paused. */
             if (!CHECK_CU(cuCtxSynchronize())) {
                 return -1;
             }
-            /* The owner saves complete tensors intersecting this range before unmapping. */
-            if (!mv->pageout_callback(offset, size)) {
+            /* The owner saves complete tensors intersecting this range before
+             * unmapping. It runs without vbars_lock, which a CUDA allocation
+             * that it makes or waits for takes.
+             */
+            mv->paging_out = true;
+            callback_device = devctx;
+            mutex_unlock(vbars_lock);
+            saved = mv->pageout_callback(offset, size);
+            /* An allocation the callback made may have been for another device. */
+            set_devctx(devctx);
+            mutex_lock(vbars_lock);
+            callback_device = NULL;
+            mv->paging_out = false;
+            if (!saved) {
                 return -1;
             }
         }
@@ -215,7 +303,7 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
         CHECK_CU(cuMemUnmap(vaddr, VBAR_PAGE_SIZE));
         unmap_workaround(vaddr, VBAR_PAGE_SIZE);
         CHECK_CU(cuMemRelease(rp->handle));
-        total_vram_usage -= VBAR_PAGE_SIZE;
+        vram_usage_add(-(ssize_t)VBAR_PAGE_SIZE);
         rp->handle = 0;
         mv->resident_count--;
     }
@@ -225,9 +313,7 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
     return do_free;
 }
 
-_Thread_local bool vbars_inside_allocation;
-
-bool vbars_free(ssize_t size) {
+static bool vbars_free_locked(ssize_t size) {
     size_t pages_needed;
     bool dirty = false;
     bool sync = !malloc_graph_sync_paused();
@@ -243,7 +329,7 @@ bool vbars_free(ssize_t size) {
 
     for (ModelVBAR *i = lowest_priority.higher; pages_needed && i != &highest_priority;
          i = i->higher) {
-        if (vbars_inside_allocation && left_by_allocations(i)) {
+        if (left_alone(i)) {
             continue;
         }
         for (;pages_needed && i->watermark > i->watermark_limit; i->watermark--) {
@@ -269,6 +355,28 @@ bool vbars_free(ssize_t size) {
     }
 
     return true;
+}
+
+/* Makes room on the current device for whoever is about to take memory there.
+ * Where callbacks may run this is a VBAR call like the exported ones.
+ */
+bool vbars_free(ssize_t size) {
+    bool call = callbacks_allowed();
+    bool freed;
+
+    if (size <= 0) {
+        return true;
+    }
+    if (call) {
+        mutex_lock(vbar_calls_lock);
+    }
+    mutex_lock(vbars_lock);
+    freed = vbars_free_locked(size);
+    mutex_unlock(vbars_lock);
+    if (call) {
+        mutex_unlock(vbar_calls_lock);
+    }
+    return freed;
 }
 
 static inline size_t move_cursor_to_absent(ModelVBAR *mv, size_t cursor) {
@@ -343,8 +451,10 @@ static inline void insert_vbar_last(ModelVBAR *mv) {
 
 /* The optional callback completes writeback before returning. The only VBAR
  * calls it may make are vbar_writeback_set(), vbar_writeback_clear() and
- * vbar_writeback_pending(): its page's registrations are read after it returns.
- * It is called only inside VBAR calls its owner makes. A CUDA allocation that
+ * vbar_writeback_pending(), of any device: its page's registrations are read
+ * after it returns. It is called only inside VBAR calls, on whichever thread
+ * makes one on the device, and while it runs every other thread's VBAR call on
+ * the device waits: it must not wait for such a thread. A CUDA allocation that
  * needs room does not page out a VBAR that has one, unless the owner registers
  * what must be saved with vbar_writeback_set() and says so with
  * vbar_writeback_complete().
@@ -354,7 +464,7 @@ void *vbar_allocate(void *devctx, uint64_t size, int device,
                     bool (*pageout_callback)(uint64_t, uint64_t)) {
     ModelVBAR *mv;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     one_time_setup();
     log_reset_shots();
@@ -369,6 +479,7 @@ void *vbar_allocate(void *devctx, uint64_t size, int device,
 
     if (!(mv = calloc(1, sizeof(*mv) + nr_pages * sizeof(mv->residency_map[0])))) {
         log(CRITICAL, "Host OOM\n");
+        call_leave();
         return NULL;
     }
 
@@ -380,6 +491,7 @@ void *vbar_allocate(void *devctx, uint64_t size, int device,
     if (!CHECK_CU(cuMemAddressReserve(&mv->vbar, size, 0, 0, 0))) {
         log(AIMDO_LOG_ERROR, "Could not reseve Virtual Address space for VBAR\n");
         free(mv);
+        call_leave();
         return NULL;
     }
 
@@ -389,6 +501,7 @@ void *vbar_allocate(void *devctx, uint64_t size, int device,
     insert_vbar(mv);
 
     log(DEBUG, "%s (return): vbar=%p\n", __func__, (void *)mv);
+    call_leave();
     return mv;
 }
 
@@ -396,10 +509,11 @@ SHARED_EXPORT
 void vbar_set_watermark_limit(void *devctx, void *vbar, uint64_t size) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     log(DEBUG, "%s: size=%zu\n", __func__, size);
     mv->watermark_limit = VBAR_GET_PAGE_NR_UP(size);
+    call_leave();
 }
 
 SHARED_EXPORT
@@ -407,7 +521,7 @@ bool vbar_set_watermark(void *devctx, void *vbar, uint64_t size) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
     size_t watermark = VBAR_GET_PAGE_NR_UP(size);
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     log(DEBUG, "%s: size=%zu\n", __func__, size);
     vbars_dirty = true;
@@ -420,32 +534,37 @@ bool vbar_set_watermark(void *devctx, void *vbar, uint64_t size) {
         CHECK_CU(cuCtxSynchronize());
         for (size_t page_nr = watermark; page_nr < mv->watermark; page_nr++) {
             if (mod1(mv, page_nr, true, false) < 0) {
+                call_leave();
                 return false;
             }
         }
     }
 
     mv->watermark = watermark;
+    call_leave();
     return true;
 }
 
 SHARED_EXPORT
 void vbars_reset_watermark_limits(void *devctx) {
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
     one_time_setup();
     log(VERBOSE, "%s\n", __func__);
 
     for (ModelVBAR *i = lowest_priority.higher; i && i != &highest_priority; i = i->higher) {
         i->watermark_limit = 0;
     }
+    call_leave();
 }
 
 SHARED_EXPORT
 void vbar_prioritize(void *devctx, void *vbar, uint64_t clamp) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
+    allocations_lock();
     malloc_async_clamp = clamp;
+    allocations_unlock();
 
     log(DEBUG, "%s vbar=%p\n", __func__, vbar);
     vbars_dirty = true;
@@ -456,13 +575,14 @@ void vbar_prioritize(void *devctx, void *vbar, uint64_t clamp) {
     insert_vbar(mv);
 
     mv->watermark = mv->nr_pages;
+    call_leave();
 }
 
 SHARED_EXPORT
 void vbar_deprioritize(void *devctx, void *vbar) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     log(DEBUG, "%s vbar=%p\n", __func__, vbar);
     vbars_dirty = true;
@@ -471,6 +591,7 @@ void vbar_deprioritize(void *devctx, void *vbar) {
 
     remove_vbar(mv);
     insert_vbar_last(mv);
+    call_leave();
 }
 
 SHARED_EXPORT
@@ -484,25 +605,21 @@ uint64_t vbar_get(void *devctx, void *vbar) {
 #define VBAR_FAULT_OOM               1
 #define VBAR_FAULT_ERROR             2
 
-SHARED_EXPORT
-int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_t *signature) {
-    ModelVBAR *mv = (ModelVBAR *)vbar;
+static int fault(ModelVBAR *mv, uint64_t offset, uint64_t size, uint32_t *signature) {
     int ret = VBAR_FAULT_SUCCESS;
     size_t signature_index = 0;
     bool miss_alloc_checked = false;
 
-    set_devctx((AimdoContext *)devctx);
-
     size_t page_end = VBAR_GET_PAGE_NR_UP(offset + size);
 
-    log(VVERBOSE, "%s (start): offset=%lldk, size=%lldk\n", __func__, (ull)(offset / K), (ull)(size / K));
+    log(VVERBOSE, "vbar_fault (start): offset=%lldk, size=%lldk\n", (ull)(offset / K), (ull)(size / K));
     vbars_dirty = true;
 
     /* Stopgap. If the we get a bad shared memory spike, collect it here on the next layer
      * as the allocator is unreliable as it may not actually be called reliably when you
      * really need to know you have spilled.
      */
-    if (!vbars_free(budget_deficit(0))) {
+    if (!vbars_free_locked(budget_deficit(0))) {
         return VBAR_FAULT_ERROR;
     }
 
@@ -524,7 +641,7 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
         if (!miss_alloc_checked) {
             if (!vbars_free_for_vbar(mv, page_end,
                                 (ssize_t)vram_capacity -
-                                ((ssize_t)(total_vram_usage +
+                                ((ssize_t)(vram_usage() +
                                            (page_end - page_nr) * VBAR_PAGE_SIZE) +
                                  (ssize_t)simple_vram_headroom))) {
                 return VBAR_FAULT_ERROR;
@@ -546,7 +663,7 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
                 return VBAR_FAULT_ERROR;
             }
             log(DEBUG, "VBAR allocator attempt exceeds available VRAM ...\n");
-            if (!vbars_free(VBAR_PAGE_SIZE)) {
+            if (!vbars_free_locked(VBAR_PAGE_SIZE)) {
                 return VBAR_FAULT_ERROR;
             }
             if (page_end > mv->watermark) {
@@ -570,7 +687,17 @@ int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_
         rp->pin_count++;
     }
 
-    log(VVERBOSE, "%s (return) %d\n", __func__, ret);
+    log(VVERBOSE, "vbar_fault (return) %d\n", ret);
+    return ret;
+}
+
+SHARED_EXPORT
+int vbar_fault(void *devctx, void *vbar, uint64_t offset, uint64_t size, uint32_t *signature) {
+    int ret;
+
+    call_enter(devctx);
+    ret = fault((ModelVBAR *)vbar, offset, size, signature);
+    call_leave();
     return ret;
 }
 
@@ -578,7 +705,7 @@ SHARED_EXPORT
 bool vbar_unpin(void *devctx, void *vbar, uint64_t offset, uint64_t size) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     log(VVERBOSE, "%s (start): offset=%lldk, size=%lldk\n", __func__, (ull)(offset / K), (ull)(size / K));
     vbars_dirty = true;
@@ -597,6 +724,7 @@ bool vbar_unpin(void *devctx, void *vbar, uint64_t offset, uint64_t size) {
     /* Release every consumer pin even if a subsequent writeback fails. */
     for (uint64_t page_nr = VBAR_GET_PAGE_NR(offset); page_nr < page_end && page_nr < mv->nr_pages; page_nr++) {
         if (mod1(mv, page_nr, page_nr >= mv->watermark, false) < 0) {
+            call_leave();
             return false;
         }
     }
@@ -604,6 +732,7 @@ bool vbar_unpin(void *devctx, void *vbar, uint64_t offset, uint64_t size) {
     if (page_end > mv->watermark) {
         CHECK_CU(cuCtxSynchronize());
     }
+    call_leave();
     return true;
 }
 
@@ -611,7 +740,7 @@ SHARED_EXPORT
 void vbar_free(void *devctx, void *vbar) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     log(DEBUG, "%s: vbar=%p\n", __func__, vbar);
     vbars_dirty = true;
@@ -628,6 +757,7 @@ void vbar_free(void *devctx, void *vbar) {
     CHECK_CU(cuMemAddressFree(mv->vbar, (size_t)mv->nr_pages * VBAR_PAGE_SIZE));
     CHECK_CU(cuCtxSynchronize());
     free(mv);
+    call_leave();
 }
 
 static Writeback *writeback_find(ModelVBAR *mv, uint64_t offset) {
@@ -652,16 +782,18 @@ bool vbar_writeback_set(void *devctx, void *vbar, uint64_t offset, uint64_t rang
     ModelVBAR *mv = (ModelVBAR *)vbar;
     Writeback *wb;
 
-    set_devctx((AimdoContext *)devctx);
+    state_enter(devctx);
 
     if (!size || size > range || offset + range > (uint64_t)mv->nr_pages * VBAR_PAGE_SIZE) {
         log(AIMDO_LOG_ERROR, "%s: bad range offset=%llu range=%llu size=%llu\n", __func__,
             (ull)offset, (ull)range, (ull)size);
+        state_leave();
         return false;
     }
     for (size_t page_nr = VBAR_GET_PAGE_NR(offset); page_nr < VBAR_GET_PAGE_NR_UP(offset + range); page_nr++) {
         if (!mv->residency_map[page_nr].handle) {
             log(AIMDO_LOG_ERROR, "%s: page %zu of the range is not resident\n", __func__, page_nr);
+            state_leave();
             return false;
         }
     }
@@ -673,6 +805,7 @@ bool vbar_writeback_set(void *devctx, void *vbar, uint64_t offset, uint64_t rang
 
             if (!writebacks) {
                 log(CRITICAL, "Host OOM\n");
+                state_leave();
                 return false;
             }
             mv->writebacks = writebacks;
@@ -682,6 +815,7 @@ bool vbar_writeback_set(void *devctx, void *vbar, uint64_t offset, uint64_t rang
     }
     *wb = (Writeback){ .offset = offset, .range = range, .size = size, .host = host,
                        .file_handle = file_handle, .file_offset = file_offset };
+    state_leave();
     return true;
 }
 
@@ -691,11 +825,12 @@ void vbar_writeback_clear(void *devctx, void *vbar, uint64_t offset) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
     Writeback *wb;
 
-    set_devctx((AimdoContext *)devctx);
+    state_enter(devctx);
 
     if ((wb = writeback_find(mv, offset))) {
         *wb = mv->writebacks[--mv->nr_writebacks];
     }
+    state_leave();
 }
 
 /* The owner declares that every device copy its callback would save is also
@@ -705,34 +840,46 @@ void vbar_writeback_clear(void *devctx, void *vbar, uint64_t offset) {
  */
 SHARED_EXPORT
 void vbar_writeback_complete(void *devctx, void *vbar, bool complete) {
-    set_devctx((AimdoContext *)devctx);
+    state_enter(devctx);
 
     ((ModelVBAR *)vbar)->writebacks_complete = complete;
+    state_leave();
 }
 
 /* Whether a hooked CUDA allocation that needs room takes this VBAR's pages. */
 SHARED_EXPORT
 bool vbar_evicted_by_allocations(void *devctx, void *vbar) {
-    set_devctx((AimdoContext *)devctx);
+    bool evicted;
 
-    return !left_by_allocations((ModelVBAR *)vbar);
+    state_enter(devctx);
+
+    evicted = !left_by_allocations((ModelVBAR *)vbar);
+    state_leave();
+    return evicted;
 }
 
 /* False once the range was saved because a page of it was unmapped. */
 SHARED_EXPORT
 bool vbar_writeback_pending(void *devctx, void *vbar, uint64_t offset) {
-    set_devctx((AimdoContext *)devctx);
+    bool pending;
 
-    return writeback_find((ModelVBAR *)vbar, offset) != NULL;
+    state_enter(devctx);
+
+    pending = writeback_find((ModelVBAR *)vbar, offset) != NULL;
+    state_leave();
+    return pending;
 }
 
 SHARED_EXPORT
 size_t vbar_loaded_size(void *devctx, void *vbar) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
+    size_t loaded;
 
-    set_devctx((AimdoContext *)devctx);
+    state_enter(devctx);
 
-    return mv->resident_count * VBAR_PAGE_SIZE;
+    loaded = mv->resident_count * VBAR_PAGE_SIZE;
+    state_leave();
+    return loaded;
 }
 
 SHARED_EXPORT
@@ -745,8 +892,12 @@ size_t vbar_get_nr_pages(void *devctx, void *vbar) {
 SHARED_EXPORT
 size_t vbar_get_watermark(void *devctx, void *vbar) {
     ModelVBAR *mv = (ModelVBAR *)vbar;
-    set_devctx((AimdoContext *)devctx);
-    return mv->watermark;
+    size_t watermark;
+
+    state_enter(devctx);
+    watermark = mv->watermark;
+    state_leave();
+    return watermark;
 }
 
 SHARED_EXPORT
@@ -754,12 +905,13 @@ void vbar_get_residency(void *devctx, void *vbar, uint8_t *out, size_t max_pages
     ModelVBAR *mv = (ModelVBAR *)vbar;
     size_t n = mv->nr_pages < max_pages ? mv->nr_pages : max_pages;
 
-    set_devctx((AimdoContext *)devctx);
+    state_enter(devctx);
     for (size_t i = 0; i < n; i++) {
         ResidentPage *rp = &mv->residency_map[i];
         /* bit 0: resident, bit 1: pinned */
         out[i] = (rp->handle ? 1 : 0) | (rp->pin_count ? 2 : 0);
     }
+    state_leave();
 }
 
 SHARED_EXPORT
@@ -768,7 +920,7 @@ int64_t vbar_free_memory(void *devctx, void *vbar, uint64_t size) {
     size_t pages_to_free = VBAR_GET_PAGE_NR_UP(size);
     size_t pages_freed = 0;
 
-    set_devctx((AimdoContext *)devctx);
+    call_enter(devctx);
 
     log(DEBUG, "%s (start): size=%lldk\n", __func__, (ull)size);
     vbars_dirty = true;
@@ -781,6 +933,7 @@ int64_t vbar_free_memory(void *devctx, void *vbar, uint64_t size) {
          */
         int freed = mod1(mv, mv->watermark - 1, true, false);
         if (freed < 0) {
+            call_leave();
             return -1;
         }
         pages_to_free -= freed;
@@ -789,5 +942,6 @@ int64_t vbar_free_memory(void *devctx, void *vbar, uint64_t size) {
 
     CHECK_CU(cuCtxSynchronize());
 
+    call_leave();
     return (int64_t)pages_freed * VBAR_PAGE_SIZE;
 }

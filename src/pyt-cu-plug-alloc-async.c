@@ -219,6 +219,7 @@ int aimdo_cuda_malloc_async(CUdeviceptr *devPtr, size_t size, CUstream hStream,
                             CUresult (*true_cuMemAllocAsync)(CUdeviceptr*, size_t, CUstream)) {
     CUdeviceptr dptr;
     CUresult status = 0;
+    uint64_t clamp;
 
     log(VVERBOSE, "%s (start) size=%zuk stream=%p\n", __func__, size / K, hStream);
 
@@ -233,7 +234,10 @@ int aimdo_cuda_malloc_async(CUdeviceptr *devPtr, size_t size, CUstream hStream,
     }
 
     *devPtr = 0;
-    if (!vbars_free(budget_deficit(MIN(size, malloc_async_clamp)))) {
+    allocations_lock();
+    clamp = malloc_async_clamp;
+    allocations_unlock();
+    if (!vbars_free(budget_deficit(MIN(size, clamp)))) {
         return CUDA_ERROR_UNKNOWN;
     }
 

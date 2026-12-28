@@ -146,16 +146,40 @@ void aimdo_log(int level, const char *file, int line, const char *format, ...);
 #define VRAM_HEADROOM (256 * 1024 * 1024)
 extern int64_t simple_vram_headroom;
 
+/* Guards what a device records about its memory: the usage it counts, the last
+ * budget poll, and the tables of PyTorch's allocations. Every thread bound to
+ * the device shares these. Nothing else is locked while it is held.
+ */
+void allocations_lock(void);
+void allocations_unlock(void);
+
+static inline void vram_usage_add(ssize_t bytes) {
+    allocations_lock();
+    total_vram_usage += bytes;
+    allocations_unlock();
+}
+
+static inline uint64_t vram_usage(void) {
+    uint64_t usage;
+
+    allocations_lock();
+    usage = total_vram_usage;
+    allocations_unlock();
+    return usage;
+}
+
 static inline ssize_t budget_deficit(size_t size) {
     ssize_t deficit_simple, deficit_delta;
     ssize_t deficit;
     const char *prevailing_deficit_method = "unknown";
 
+    allocations_lock();
     poll_budget_deficit(&prevailing_deficit_method);
     deficit_simple = (ssize_t)(total_vram_usage + size) + (ssize_t)simple_vram_headroom -
                      (ssize_t)vram_capacity;
     deficit_delta = deficit_sync + (ssize_t)total_vram_usage -
                     (ssize_t)total_vram_last_check + (ssize_t)size;
+    allocations_unlock();
     deficit = MAX(deficit_simple, deficit_delta) + (ssize_t)extra_vram_headroom;
     if (deficit > 0) {
         log(DEBUG, "%s: Prevailing Method: %s Deficit: %zu Extra Headroom: %zu Alloc Size %zu\n", __func__,
@@ -207,7 +231,7 @@ static inline CUresult three_stooges(CUdeviceptr vaddr, size_t size, int device,
     if (!CHECK_CU_ERROR(err = cuMemSetAccess(vaddr, size, &accessDesc, 1))) {
         goto fail_access;
     }
-    total_vram_usage += size;
+    vram_usage_add((ssize_t)size);
 
     *handle = h;
     return CUDA_SUCCESS;
@@ -231,13 +255,16 @@ static inline void va_pool_cleanup(void) {}
 #endif
 
 /* model_vbar.c */
-/* True on a thread while it is inside a hooked CUDA allocation. Whoever made
- * that allocation may hold a lock, as PyTorch's allocator does, and a VBAR
- * owner's page-out callback can need something that a thread waiting for that
- * lock holds (Python's GIL), or can free into the same allocator. So no
- * callback runs there: vbars_free() leaves VBARs that have one alone.
+/* True on a thread while it is inside a CUDA allocation. Whoever made that
+ * allocation may hold a lock, as PyTorch's allocator does, and a VBAR owner's
+ * page-out callback can need something that a thread waiting for that lock
+ * holds (Python's GIL), or can free into the same allocator. So no callback
+ * runs there, and the thread waits for no VBAR call: vbars_free() leaves alone
+ * the VBARs it could only page out with a callback.
  */
 extern _Thread_local bool vbars_inside_allocation;
+bool vbars_init(void);
+void vbars_cleanup(void);
 bool vbars_free(ssize_t size);
 SHARED_EXPORT
 uint64_t vbars_analyze(void *devctx, bool only_dirty);
@@ -259,8 +286,6 @@ bool malloc_graph_sync_paused(void);
 
 bool allocations_init(void);
 void allocations_cleanup(void);
-void allocations_lock(void);
-void allocations_unlock(void);
 void allocations_analyze(bool only_dirty);
 SHARED_EXPORT
 void aimdo_analyze(void *devctx);
