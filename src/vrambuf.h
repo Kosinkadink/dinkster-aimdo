@@ -19,6 +19,9 @@ SHARED_EXPORT
 bool vrambuf_grow(void *arg, size_t required_size);
 
 SHARED_EXPORT
+int vrambuf_grow_status(void *arg, size_t required_size);
+
+SHARED_EXPORT
 bool vrambuf_destroy(void *arg);
 
 SHARED_EXPORT

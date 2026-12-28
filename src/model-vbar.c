@@ -602,8 +602,11 @@ uint64_t vbar_get(void *devctx, void *vbar) {
 }
 
 #define VBAR_FAULT_SUCCESS           0
+/* The range is above the VBAR's watermark: it is not to be resident now. */
 #define VBAR_FAULT_OOM               1
 #define VBAR_FAULT_ERROR             2
+/* The driver had no memory for a page once the pages that could be given up were. */
+#define VBAR_FAULT_EXHAUSTED         3
 
 static int fault(ModelVBAR *mv, uint64_t offset, uint64_t size, uint32_t *signature) {
     int ret = VBAR_FAULT_SUCCESS;
@@ -671,8 +674,10 @@ static int fault(ModelVBAR *mv, uint64_t offset, uint64_t size, uint32_t *signat
                 return VBAR_FAULT_OOM;
             }
             if ((err = three_stooges(vaddr, VBAR_PAGE_SIZE, mv->device, &rp->handle)) != CUDA_SUCCESS) {
-                log(AIMDO_LOG_ERROR, "VRAM Allocation failed\n");
-                return VBAR_FAULT_ERROR;
+                bool exhausted = err == CUDA_ERROR_OUT_OF_MEMORY;
+
+                log(exhausted ? INFO : AIMDO_LOG_ERROR, "VRAM Allocation failed (%s)\n", exhausted ? "OOM" : "error");
+                return exhausted ? VBAR_FAULT_EXHAUSTED : VBAR_FAULT_ERROR;
             }
         }
         rp->serial++;

@@ -122,6 +122,7 @@ class ModelVBAR:
     #define VBAR_FAULT_SUCCESS      0
     #define VBAR_FAULT_OOM          1
     #define VBAR_FAULT_ERROR        2
+    #define VBAR_FAULT_EXHAUSTED    3
 
     def fault(self, alloc, size):
         offset = alloc - self.base_addr
@@ -137,6 +138,8 @@ class ModelVBAR:
             return signature
         elif res == 1:
             return None
+        elif res == 3:
+            raise control.device_out_of_memory("Fault failed: device out of memory")
         else:
             raise RuntimeError(f"Fault failed: {res}")
 

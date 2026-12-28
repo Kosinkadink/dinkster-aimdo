@@ -4,10 +4,41 @@ import platform
 from pathlib import Path
 import logging
 import importlib.util
+import sys
 
 lib = None
 devctxs = []
 _LOG_CALLBACK = ctypes.CFUNCTYPE(None, ctypes.c_int, ctypes.c_char_p)
+
+# The driver's result for an allocation it had no memory for.
+CUDA_ERROR_OUT_OF_MEMORY = 2
+
+
+class DeviceOutOfMemoryError(RuntimeError):
+    """The driver had no device memory left for the library.
+
+    Raised only when the driver itself reported exhaustion, after the library gave up the
+    pages it could. Every other failure stays the RuntimeError it was. Raise it with
+    device_out_of_memory(), which makes it a torch.OutOfMemoryError as well.
+    """
+
+
+_torch_out_of_memory_error = None
+
+
+def device_out_of_memory(message):
+    """Returns the DeviceOutOfMemoryError to raise.
+
+    Where PyTorch is loaded it is also a torch.OutOfMemoryError, so whatever handles
+    PyTorch's own exhaustion handles the library's alike.
+    """
+    global _torch_out_of_memory_error
+    if _torch_out_of_memory_error is None:
+        base = getattr(sys.modules.get("torch"), "OutOfMemoryError", None)
+        if base is None:
+            return DeviceOutOfMemoryError(message)
+        _torch_out_of_memory_error = type("DeviceOutOfMemoryError", (DeviceOutOfMemoryError, base), {})
+    return _torch_out_of_memory_error(message)
 
 
 def detect_vendor():
