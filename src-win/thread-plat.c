@@ -45,6 +45,10 @@ void condvar_wait(CondVar condvar, Mutex mutex) {
     SleepConditionVariableCS(condvar, mutex, INFINITE);
 }
 
+bool condvar_wait_ms(CondVar condvar, Mutex mutex, unsigned int milliseconds) {
+    return SleepConditionVariableCS(condvar, mutex, milliseconds) != 0;
+}
+
 void condvar_signal(CondVar condvar) {
     WakeConditionVariable(condvar);
 }

@@ -1,5 +1,7 @@
 import os
+import atexit
 import ctypes
+import threading
 import platform
 from pathlib import Path
 import logging
@@ -24,6 +26,49 @@ _LOG_LEVELS = {
 def _native_log(level, message):
     logging.log(_LOG_LEVELS.get(level, logging.DEBUG),
                 message.decode("utf-8", errors="replace").rstrip())
+
+
+# The library queues its log lines and never calls _native_log on the thread
+# that logged: that thread may be inside PyTorch's allocator, holding its lock.
+# This thread takes the lines and hands them to logging.
+_LOG_WAIT_MS = 250
+_log_delivery = None
+
+
+def _deliver_native_logs(native, stop):
+    while not stop.is_set():
+        native.deliver_log_lines(_LOG_WAIT_MS)
+
+
+def _start_log_delivery():
+    global _log_delivery
+    stop = threading.Event()
+    thread = threading.Thread(target=_deliver_native_logs, args=(lib, stop),
+                              name="dinkster-aimdo-log", daemon=True)
+    _log_delivery = (thread, stop)
+    thread.start()
+
+
+def _stop_log_delivery():
+    """Stops the delivery thread, then takes the lines still queued on this thread."""
+    global _log_delivery
+    if _log_delivery is None:
+        return
+    thread, stop = _log_delivery
+    _log_delivery = None
+    stop.set()
+    thread.join()
+    lib.deliver_log_lines(0)
+
+
+def _restart_log_delivery_after_fork():
+    if _log_delivery is not None:
+        _start_log_delivery()
+
+
+atexit.register(_stop_log_delivery)
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_restart_log_delivery_after_fork)
 
 
 def detect_vendor():
@@ -101,8 +146,11 @@ def init(implementation: str | None = None, simple_vram_headroom: int | None = N
 
     lib.set_log_callback.argtypes = [_LOG_CALLBACK]
     lib.set_log_callback.restype = None
+    lib.deliver_log_lines.argtypes = [ctypes.c_uint]
+    lib.deliver_log_lines.restype = ctypes.c_int
     _log_callback = _LOG_CALLBACK(_native_log)
     lib.set_log_callback(_log_callback)
+    _start_log_delivery()
 
     lib.get_total_vram_usage.argtypes = [ctypes.c_void_p]
     lib.get_total_vram_usage.restype = ctypes.c_uint64
@@ -245,6 +293,7 @@ def deinit():
         lib.cleanup()
         devctxs = []
         lib.plat_cleanup()
+        _stop_log_delivery()
         lib.set_log_callback(ctypes.cast(None, _LOG_CALLBACK))
         _log_callback = None
     lib = None

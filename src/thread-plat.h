@@ -25,6 +25,8 @@ void mutex_destroy(Mutex mutex);
 
 CondVar condvar_create(void);
 void condvar_wait(CondVar condvar, Mutex mutex);
+/* Returns false when the wait ended on its time limit. */
+bool condvar_wait_ms(CondVar condvar, Mutex mutex, unsigned int milliseconds);
 void condvar_signal(CondVar condvar);
 void condvar_broadcast(CondVar condvar);
 void condvar_destroy(CondVar condvar);

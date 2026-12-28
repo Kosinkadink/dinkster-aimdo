@@ -1,6 +1,7 @@
 #include "thread-plat.h"
 
 #include <stdlib.h>
+#include <time.h>
 
 Mutex mutex_create(void) {
     pthread_mutex_t *mutex = malloc(sizeof(*mutex));
@@ -43,6 +44,19 @@ CondVar condvar_create(void) {
 
 void condvar_wait(CondVar condvar, Mutex mutex) {
     pthread_cond_wait(condvar, mutex);
+}
+
+bool condvar_wait_ms(CondVar condvar, Mutex mutex, unsigned int milliseconds) {
+    struct timespec deadline;
+
+    clock_gettime(CLOCK_REALTIME, &deadline);
+    deadline.tv_sec += milliseconds / 1000;
+    deadline.tv_nsec += (long)(milliseconds % 1000) * 1000000L;
+    if (deadline.tv_nsec >= 1000000000L) {
+        deadline.tv_sec++;
+        deadline.tv_nsec -= 1000000000L;
+    }
+    return pthread_cond_timedwait(condvar, mutex, &deadline) == 0;
 }
 
 void condvar_signal(CondVar condvar) {
