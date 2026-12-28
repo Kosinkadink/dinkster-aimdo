@@ -90,11 +90,6 @@ jobs:
             /Isrc /Isrc-win /IC:/Detours/include /FIcompiler.h /Fe:dinkster_aimdo/aimdo.dll ^
             /link /LIBPATH:%DETOURS_LIB_DIR% ^
             cfgmgr32.lib dxgi.lib dxguid.lib dxcore.lib setupapi.lib detours.lib onecore.lib
-          cl.exe /LD /O2 /D__HIP_PLATFORM_AMD__ ^
-            src/*.c src-hip/dispatch.c src-win/*.c ^
-            /Isrc /Isrc-win /IC:/Detours/include /FIcompiler.h /Fe:dinkster_aimdo/aimdo_rocm.dll ^
-            /link /LIBPATH:%DETOURS_LIB_DIR% ^
-            cfgmgr32.lib dxgi.lib dxguid.lib dxcore.lib setupapi.lib detours.lib onecore.lib
         shell: cmd
 
       - name: Build default Stub Wheel
