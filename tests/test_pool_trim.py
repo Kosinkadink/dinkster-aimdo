@@ -74,6 +74,16 @@ class PoolTrimTests(unittest.TestCase):
         with mock.patch.object(control, "lib", None), self.assertRaises(RuntimeError):
             control.trim_pool(1, MIB)
 
+    def test_graph_trim_uses_only_the_named_device_and_reports_unsupported(self) -> None:
+        self.assertEqual(control.trim_graph_pool(1), "unsupported")
+        self.library.aimdo_graph_pool_trim = mock.Mock(return_value=0)
+        self.assertEqual(control.trim_graph_pool(1), "trimmed")
+        self.library.aimdo_graph_pool_trim.assert_called_once_with(0x1001)
+        self.library.aimdo_graph_pool_trim.return_value = 7
+        self.assertEqual(control.trim_graph_pool(1), "failed")
+        with self.assertRaises(RuntimeError):
+            control.trim_graph_pool(0)
+
 
 if __name__ == "__main__":
     unittest.main()

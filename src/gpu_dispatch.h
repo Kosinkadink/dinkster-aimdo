@@ -56,6 +56,7 @@ typedef CUresult (CUDAAPI *PFN_cuDeviceGetDefaultMemPool)(CUmemoryPool *pool, CU
 typedef CUresult (CUDAAPI *PFN_cuMemPoolGetAttribute)(CUmemoryPool pool, CUmemPool_attribute attr,
                                                       void *value);
 typedef CUresult (CUDAAPI *PFN_cuMemPoolTrimTo)(CUmemoryPool pool, size_t min_bytes_to_keep);
+typedef CUresult (CUDAAPI *PFN_cuDeviceGraphMemTrim)(CUdevice device);
 
 typedef struct AimdoCudaDispatch {
     PFN_cuInit p_cuInit;
@@ -100,6 +101,7 @@ typedef struct AimdoCudaDispatch {
     PFN_cuDeviceGetDefaultMemPool p_cuDeviceGetDefaultMemPool;
     PFN_cuMemPoolGetAttribute p_cuMemPoolGetAttribute;
     PFN_cuMemPoolTrimTo p_cuMemPoolTrimTo;
+    PFN_cuDeviceGraphMemTrim p_cuDeviceGraphMemTrim;
 } AimdoCudaDispatch;
 
 extern AimdoCudaDispatch g_cuda;

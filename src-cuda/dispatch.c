@@ -91,6 +91,7 @@ static const DispatchSymbol optional_symbols[] = {
     { (void **)&g_cuda.p_cuDeviceGetDefaultMemPool, "cuDeviceGetDefaultMemPool", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
     { (void **)&g_cuda.p_cuMemPoolGetAttribute, "cuMemPoolGetAttribute", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
     { (void **)&g_cuda.p_cuMemPoolTrimTo, "cuMemPoolTrimTo", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
+    { (void **)&g_cuda.p_cuDeviceGraphMemTrim, "cuDeviceGraphMemTrim", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
 };
 
 static const char *const cuda_library_names[] = {

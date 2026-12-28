@@ -306,6 +306,48 @@ int aimdo_pool_trim(void *devctx, uint64_t shortfall, uint64_t *released, uint64
     return failed ? POOL_TRIM_FAILED : *released ? POOL_TRIM_TRIMMED : POOL_TRIM_NOTHING_RELEASED;
 }
 
+/* The caller excludes new capture and replay submissions across this entire
+ * operation, including the unlocked device wait. CUDA keeps blocks needed by
+ * executable graphs; no graph handles or allocation owners are destroyed.
+ * Success says nothing about bytes returned: admission must reread driver free.
+ */
+SHARED_EXPORT
+int aimdo_graph_pool_trim(void *devctx) {
+#ifdef AIMDO_CUDA
+    CUdevice device, current;
+
+    set_devctx((AimdoContext *)devctx);
+    if (!cuDeviceGraphMemTrim) {
+        return POOL_TRIM_UNSUPPORTED;
+    }
+    if (!vbars_callbacks_allowed()) {
+        return POOL_TRIM_INSIDE_ALLOCATION;
+    }
+    if (malloc_graph_device_active()) {
+        return POOL_TRIM_CAPTURING;
+    }
+    if (cuDeviceGet(&device, g_devctx->_device_id) != CUDA_SUCCESS ||
+        cuCtxGetDevice(&current) != CUDA_SUCCESS || current != device) {
+        return POOL_TRIM_WRONG_CONTEXT;
+    }
+    if (!CHECK_CU(cuCtxSynchronize())) {
+        return POOL_TRIM_FAILED;
+    }
+    if (malloc_graph_device_active()) {
+        return POOL_TRIM_CAPTURING;
+    }
+    if (!CHECK_CU(cuDeviceGraphMemTrim(device))) {
+        budget_poll_again();
+        return POOL_TRIM_FAILED;
+    }
+    budget_poll_again();
+    return POOL_TRIM_TRIMMED;
+#else
+    (void)devctx;
+    return POOL_TRIM_UNSUPPORTED;
+#endif
+}
+
 SHARED_EXPORT
 void cleanup(void) {
     for (size_t i = 0; i < g_all_devctx_count; i++) {

@@ -99,6 +99,7 @@ void *aimdo_find_loaded_module(const char *const *libraries, size_t library_coun
 #define cuDeviceGetDefaultMemPool   g_cuda.p_cuDeviceGetDefaultMemPool
 #define cuMemPoolGetAttribute       g_cuda.p_cuMemPoolGetAttribute
 #define cuMemPoolTrimTo             g_cuda.p_cuMemPoolTrimTo
+#define cuDeviceGraphMemTrim        g_cuda.p_cuDeviceGraphMemTrim
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))

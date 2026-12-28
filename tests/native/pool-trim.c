@@ -21,6 +21,15 @@
 
 static void *ctx[DEVICES];
 static uint64_t released, cached;
+int aimdo_graph_pool_trim(void *devctx);
+
+static int graph_trims[DEVICES];
+static bool graph_trim_fails;
+
+static CUresult CUDAAPI trim_graph(CUdevice device) {
+    graph_trims[device]++;
+    return graph_trim_fails ? CUDA_ERROR_INVALID_VALUE : CUDA_SUCCESS;
+}
 
 static size_t device_free(int device) {
     size_t bytes;
@@ -362,6 +371,39 @@ static void check_poll(void) {
     poll_now();
 }
 
+static void check_graph_trim(void) {
+    int waits = driver_waits[0];
+
+    current_device = 0;
+    check(aimdo_graph_pool_trim(ctx[0]) == UNSUPPORTED && driver_waits[0] == waits,
+          "missing graph trim support does not wait or call another allocator");
+    g_cuda.p_cuDeviceGraphMemTrim = trim_graph;
+    current_device = 1;
+    check(aimdo_graph_pool_trim(ctx[0]) == WRONG_CONTEXT, "graph trim refuses the wrong context");
+    current_device = 0;
+    vbars_inside_allocation = true;
+    check(aimdo_graph_pool_trim(ctx[0]) == INSIDE_ALLOCATION, "graph trim refuses allocator callbacks");
+    vbars_inside_allocation = false;
+    graph_begins(0);
+    check(aimdo_graph_pool_trim(ctx[0]) == CAPTURING && driver_waits[0] == waits,
+          "graph trim never waits inside capture");
+    graph_ends();
+    driver_while_waiting = graph_begins_meanwhile;
+    check(aimdo_graph_pool_trim(ctx[0]) == CAPTURING && !graph_trims[0],
+          "graph trim rechecks capture after the fence");
+    graph_ends();
+    driver_wait_fails = true;
+    check(aimdo_graph_pool_trim(ctx[0]) == FAILED && !graph_trims[0],
+          "an unproven fence does not reach graph trim");
+    driver_wait_fails = false;
+    graph_trim_fails = true;
+    check(aimdo_graph_pool_trim(ctx[0]) == FAILED, "a driver graph trim error stays a failure");
+    graph_trim_fails = false;
+    waits = driver_waits[0];
+    check(aimdo_graph_pool_trim(ctx[0]) == TRIMMED && graph_trims[0] == 2 && !graph_trims[1]
+          && driver_waits[0] == waits + 1, "graph trim fences and touches only its target, without default pool stats");
+}
+
 int main(void) {
     if (!start() || !(ctx[0] = get_devctx(0)) || !(ctx[1] = get_devctx(1))) {
         check(false, "the library starts");
@@ -378,6 +420,7 @@ int main(void) {
     check_refusals();
     check_wait();
     check_poll();
+    check_graph_trim();
     current_device = 0;
     check(!driver_misuse && !get_total_vram_usage(ctx[0]) && !get_total_vram_usage(ctx[1]) && device_free(0) == CAPACITY && device_free(1) == CAPACITY,
           "nothing is left mapped, counted or held");

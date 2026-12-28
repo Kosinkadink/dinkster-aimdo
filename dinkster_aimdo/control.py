@@ -169,6 +169,9 @@ def init(implementation: str | None = None, simple_vram_headroom: int | None = N
     if hasattr(lib, "aimdo_pool_trim"):
         lib.aimdo_pool_trim.argtypes = [ctypes.c_void_p, ctypes.c_uint64, ctypes.POINTER(ctypes.c_uint64), ctypes.POINTER(ctypes.c_uint64)]
         lib.aimdo_pool_trim.restype = ctypes.c_int
+    if hasattr(lib, "aimdo_graph_pool_trim"):
+        lib.aimdo_graph_pool_trim.argtypes = [ctypes.c_void_p]
+        lib.aimdo_graph_pool_trim.restype = ctypes.c_int
 
     if simple_vram_headroom is not None:
         lib.set_simple_vram_headroom(int(simple_vram_headroom))
@@ -293,6 +296,27 @@ def trim_pool(device_id: int, shortfall: int) -> PoolTrim:
     released, cached = ctypes.c_uint64(0), ctypes.c_uint64(0)
     status = lib.aimdo_pool_trim(devctx, shortfall, ctypes.byref(released), ctypes.byref(cached))
     return PoolTrim(released.value, cached.value, _POOL_TRIM_STATUS[status])
+
+
+def trim_graph_pool(device_id: int) -> str:
+    """Return unused CUDA graph backing without destroying executable graphs.
+
+    The caller exclusively controls submissions on this device and excludes capture
+    and replay enqueue across the native context fence and trim. A current job alone
+    does not establish this. The current CUDA context must be the named device's.
+    No PyTorch call or allocator lock is held during the fence.
+
+    Returns a trim_pool status. `trimmed` means the call succeeded, possibly returning
+    zero bytes. Reread physical driver free before admission. `failed` leaves completion
+    or context health uncertain; preserve owners and quarantine rather than retrying.
+    Unsupported backends and older native libraries return `unsupported`.
+    """
+    if lib is None:
+        raise RuntimeError("dinkster-aimdo is not initialized")
+    devctx = get_devctx(device_id)
+    if not hasattr(lib, "aimdo_graph_pool_trim"):
+        return "unsupported"
+    return _POOL_TRIM_STATUS[lib.aimdo_graph_pool_trim(devctx)]
 
 
 def set_simple_vram_headroom(headroom: int):
