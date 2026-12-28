@@ -18,7 +18,9 @@ Each case runs in its own process with a time limit:
            save and clear a tensor itself or move its destination
   control  a held card and a PyTorch allocation that only fits by taking the pages of a VBAR
            whose owner has a callback and declared its registrations complete: it succeeds
-           without the callback, the saved bytes are exact, and they reload exactly
+           without the callback, the saved bytes are exact, and they reload exactly. The
+           library says beforehand that it will: evicted_by_allocations() and what
+           vbars_analyze() counts follow the declaration, also when it is withdrawn
   poll     the same while a second thread polls memory statistics
   due      the same with a collection due, whose garbage owns a CUDA tensor
 """
@@ -55,7 +57,7 @@ import torch
 import dinkster_aimdo.control as aimdo
 
 assert aimdo.init("cuda") and aimdo.init_device(0)
-from dinkster_aimdo.model_vbar import ModelVBAR
+from dinkster_aimdo.model_vbar import ModelVBAR, vbars_analyze
 from dinkster_aimdo.torch import get_tensor_from_raw_ptr
 
 aimdo.set_log_warning()
@@ -230,8 +232,13 @@ def make_collection_due():
 size = 512 * M
 calls = []
 vbar = ModelVBAR(size, 0, pageout_callback=lambda offset, length: calls.append(offset))
-vbar.set_writeback_complete()
 expected = filled(vbar, size)
+assert not vbar.evicted_by_allocations() and vbars_analyze(0) == 0
+vbar.set_writeback_complete()
+assert vbar.evicted_by_allocations() and vbars_analyze(0) == size
+vbar.set_writeback_complete(False)
+assert not vbar.evicted_by_allocations() and vbars_analyze(0) == 0
+vbar.set_writeback_complete()
 file = tempfile.TemporaryFile(buffering=0)
 # Two tensors cover the VBAR: the lower one is saved to host memory, the upper one to a file.
 low, low_size = 3 * M, 300 * M

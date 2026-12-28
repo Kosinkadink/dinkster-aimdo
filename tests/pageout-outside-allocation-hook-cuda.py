@@ -14,7 +14,9 @@ callback runs only inside VBAR calls its owner makes.
 Each case runs in its own process with a time limit: a held card, a resident VBAR with
 a page-out callback that the hook would take first, a resident VBAR without one, and an
 allocation that only fits by taking pages. It must take them from the VBAR without a
-callback. Then the first VBAR's pages are freed explicitly, which must write them back.
+callback, as the library said it would: evicted_by_allocations() is false for the first
+VBAR and vbars_analyze() counts the second one's pages only. Then the first VBAR's pages
+are freed explicitly, which must write them back.
   control  nothing else going on
   poll     a second thread polls memory statistics throughout
   due      a collection due before the allocation and before the explicit free, whose
@@ -50,7 +52,7 @@ import torch
 import dinkster_aimdo.control as aimdo
 
 assert aimdo.init("cuda") and aimdo.init_device(0)
-from dinkster_aimdo.model_vbar import ModelVBAR
+from dinkster_aimdo.model_vbar import ModelVBAR, vbars_analyze
 from dinkster_aimdo.torch import get_tensor_from_raw_ptr
 
 aimdo.set_log_warning()
@@ -98,6 +100,8 @@ plain_size = 1024 * M
 plain = ModelVBAR(plain_size, 0)  # Created later, so the hook reaches it after the VBAR above.
 assert plain.fault(plain.base_addr, plain_size) is not None
 plain.unpin(plain.base_addr, plain_size)
+assert not vbar.evicted_by_allocations() and plain.evicted_by_allocations()
+assert vbars_analyze(0) == plain_size, "pages an allocation leaves were counted as room"
 free, _ = torch.cuda.mem_get_info(device)
 held = torch.empty(free - 256 * M, dtype=torch.uint8, device=device)
 
@@ -116,6 +120,7 @@ taken = torch.empty([768 * M], dtype=torch.uint8, device=device)
 assert not calls, "a page-out callback ran inside the allocation"
 assert vbar.loaded_size() == size, "the allocation took pages of a VBAR that has a callback"
 assert plain.loaded_size() < plain_size, "the allocation did not need a VBAR's pages"
+assert vbars_analyze(0) == plain.loaded_size()
 
 keep = make_collection_due() if case == "due" else None
 gc.enable()

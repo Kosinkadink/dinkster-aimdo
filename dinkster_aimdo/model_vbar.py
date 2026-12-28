@@ -24,6 +24,9 @@ if lib is not None:
     lib.vbar_writeback_complete.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_bool]
     lib.vbar_writeback_complete.restype = None
 
+    lib.vbar_evicted_by_allocations.argtypes = [ctypes.c_void_p, ctypes.c_void_p]
+    lib.vbar_evicted_by_allocations.restype = ctypes.c_bool
+
     lib.vbar_set_watermark_limit.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
 
     lib.vbar_set_watermark.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64]
@@ -184,6 +187,17 @@ class ModelVBAR:
         the registered tensors and the callback is not called there.
         """
         lib.vbar_writeback_complete(self._devctx, self._ptr, bool(complete))
+
+    def evicted_by_allocations(self):
+        """Whether a CUDA allocation that needs room takes this VBAR's pages: always without a
+        page-out callback, and with one only while set_writeback_complete() stands.
+
+        This is the library's own answer, the one the allocation acts on. vbars_analyze()
+        counts the pages of the VBARs for which it is true, and loaded_size() counts a
+        VBAR's pages either way: pages an allocation leaves are room only once a VBAR call
+        has freed them.
+        """
+        return bool(lib.vbar_evicted_by_allocations(self._devctx, self._ptr))
 
     def loaded_size(self):
         return lib.vbar_loaded_size(self._devctx, self._ptr)

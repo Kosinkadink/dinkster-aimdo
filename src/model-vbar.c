@@ -66,9 +66,21 @@ static inline void one_time_setup() {
     }
 }
 
+/* A hooked CUDA allocation leaves alone a VBAR whose page-out callback may
+ * have to save something the library was not given: the callback is the
+ * owner's code, which cannot run under the allocator's lock.
+ */
+static inline bool left_by_allocations(const ModelVBAR *mv) {
+    return mv->pageout_callback && !mv->writebacks_complete;
+}
+
+/* Returns the resident bytes a CUDA allocation that needs room can take: those
+ * of every VBAR but the ones it leaves alone.
+ */
 SHARED_EXPORT
 uint64_t vbars_analyze(void *devctx, bool only_dirty) {
     size_t calculated_total_vram = 0;
+    size_t left_vram = 0;
 
     set_devctx((AimdoContext *)devctx);
 
@@ -104,13 +116,19 @@ uint64_t vbars_analyze(void *devctx, bool only_dirty) {
                 (void*)i, i->resident_count, actual_resident_count);
         }
 
-        calculated_total_vram += (actual_resident_count * VBAR_PAGE_SIZE);
+        if (left_by_allocations(i)) {
+            left_vram += (actual_resident_count * VBAR_PAGE_SIZE);
+        } else {
+            calculated_total_vram += (actual_resident_count * VBAR_PAGE_SIZE);
+        }
 
-        log(DEBUG, "VBAR %p: Actual Resident VRAM = %zu MB\n",
-            (void*)i, (actual_resident_count * VBAR_PAGE_SIZE) / M);
+        log(DEBUG, "VBAR %p: Actual Resident VRAM = %zu MB%s\n",
+            (void*)i, (actual_resident_count * VBAR_PAGE_SIZE) / M,
+            left_by_allocations(i) ? " (left by allocations)" : "");
     }
 
-    log(DEBUG, "Total VRAM for VBARs: %zu MB\n", calculated_total_vram / M);
+    log(DEBUG, "Total VRAM for VBARs: %zu MB, and %zu MB that allocations leave\n",
+        calculated_total_vram / M, left_vram / M);
     return (uint64_t)calculated_total_vram;
 }
 
@@ -225,7 +243,7 @@ bool vbars_free(ssize_t size) {
 
     for (ModelVBAR *i = lowest_priority.higher; pages_needed && i != &highest_priority;
          i = i->higher) {
-        if (vbars_inside_allocation && i->pageout_callback && !i->writebacks_complete) {
+        if (vbars_inside_allocation && left_by_allocations(i)) {
             continue;
         }
         for (;pages_needed && i->watermark > i->watermark_limit; i->watermark--) {
@@ -690,6 +708,14 @@ void vbar_writeback_complete(void *devctx, void *vbar, bool complete) {
     set_devctx((AimdoContext *)devctx);
 
     ((ModelVBAR *)vbar)->writebacks_complete = complete;
+}
+
+/* Whether a hooked CUDA allocation that needs room takes this VBAR's pages. */
+SHARED_EXPORT
+bool vbar_evicted_by_allocations(void *devctx, void *vbar) {
+    set_devctx((AimdoContext *)devctx);
+
+    return !left_by_allocations((ModelVBAR *)vbar);
 }
 
 /* False once the range was saved because a page of it was unmapped. */
