@@ -93,6 +93,45 @@ uint64_t vbars_analyze(void *devctx, bool only_dirty) {
     return (uint64_t)calculated_total_vram;
 }
 
+/* The interpreter's PyGILState_Ensure, PyGILState_Release, PyGC_Disable and PyGC_Enable. */
+static int (*py_gil_ensure)(void);
+static void (*py_gil_release)(int);
+static int (*py_gc_disable)(void);
+static int (*py_gc_enable)(void);
+
+SHARED_EXPORT
+void set_pageout_collection_pause(void *gil_ensure, void *gil_release, void *gc_disable, void *gc_enable) {
+    bool complete = gil_ensure && gil_release && gc_disable && gc_enable;
+
+    py_gil_ensure = complete ? (int (*)(void))gil_ensure : NULL;
+    py_gil_release = complete ? (void (*)(int))gil_release : NULL;
+    py_gc_disable = complete ? (int (*)(void))gc_disable : NULL;
+    py_gc_enable = complete ? (int (*)(void))gc_enable : NULL;
+}
+
+/* Eviction can run inside the hooked allocation, under the caller's allocator
+ * lock. A garbage collection during the callback would free tensors into that
+ * allocator and wait on the lock this thread holds, so collection is paused
+ * until the callback returns. The callback itself must not allocate or free
+ * device memory through that allocator.
+ */
+static bool pageout(ModelVBAR *mv, uint64_t offset, uint64_t size) {
+    bool written;
+    int gil, collecting;
+
+    if (!py_gil_ensure) {
+        return mv->pageout_callback(offset, size);
+    }
+    gil = py_gil_ensure();
+    collecting = py_gc_disable();
+    written = mv->pageout_callback(offset, size);
+    if (collecting) {
+        py_gc_enable();
+    }
+    py_gil_release(gil);
+    return written;
+}
+
 /* -1: writeback failed, 0: retained, 1: freed. */
 static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpin) {
     ResidentPage *rp = &mv->residency_map[page_nr];
@@ -108,7 +147,7 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
                 return -1;
             }
             /* The owner saves complete tensors intersecting this range before unmapping. */
-            if (!mv->pageout_callback(offset, size)) {
+            if (!pageout(mv, offset, size)) {
                 return -1;
             }
         }

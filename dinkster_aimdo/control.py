@@ -104,6 +104,14 @@ def init(implementation: str | None = None, simple_vram_headroom: int | None = N
     _log_callback = _LOG_CALLBACK(_native_log)
     lib.set_log_callback(_log_callback)
 
+    # A VBAR's page-out callback can run inside PyTorch's allocator; the library
+    # pauses garbage collection around it with the interpreter's own functions.
+    lib.set_pageout_collection_pause.argtypes = [ctypes.c_void_p] * 4
+    lib.set_pageout_collection_pause.restype = None
+    lib.set_pageout_collection_pause(*(
+        ctypes.cast(getattr(ctypes.pythonapi, name), ctypes.c_void_p)
+        for name in ("PyGILState_Ensure", "PyGILState_Release", "PyGC_Disable", "PyGC_Enable")))
+
     lib.get_total_vram_usage.argtypes = [ctypes.c_void_p]
     lib.get_total_vram_usage.restype = ctypes.c_uint64
 
