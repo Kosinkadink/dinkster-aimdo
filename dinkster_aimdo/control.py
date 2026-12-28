@@ -29,8 +29,9 @@ def _native_log(level, message):
 
 
 # The library queues its log lines and never calls _native_log on the thread
-# that logged: that thread may be inside PyTorch's allocator, holding its lock.
-# This thread takes the lines and hands them to logging.
+# that logged: that thread may be inside PyTorch's allocator, holding its lock,
+# and another thread may hold the GIL while it waits for that lock. This thread
+# takes the lines and hands them to logging.
 _LOG_WAIT_MS = 250
 _log_delivery = None
 
@@ -66,7 +67,14 @@ def _restart_log_delivery_after_fork():
         _start_log_delivery()
 
 
-atexit.register(_stop_log_delivery)
+def _return_logs_to_stderr():
+    """At interpreter exit nothing delivers any more, so later lines go to the library's stderr."""
+    if _log_delivery is not None:
+        _stop_log_delivery()
+        lib.set_log_callback(ctypes.cast(None, _LOG_CALLBACK))
+
+
+atexit.register(_return_logs_to_stderr)
 if hasattr(os, "register_at_fork"):
     os.register_at_fork(after_in_child=_restart_log_delivery_after_fork)
 

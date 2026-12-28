@@ -21,9 +21,12 @@ typedef struct LogLine {
 } LogLine;
 
 /* A thread that logs may hold an allocator's lock, the caller's or this
- * library's, and the callback may run anything, so the two never meet: a line
+ * library's. The callback may need a lock of its own (Python's GIL) that
+ * another thread holds while it waits for that allocator, and may run anything,
+ * including code that frees into the allocator. So the two never meet: a line
  * logged while a callback is registered is queued here and reaches the callback
- * only on a thread that calls deliver_log_lines().
+ * only on a thread that calls deliver_log_lines(). A line the queue cannot
+ * take goes to stderr, as every line does without a callback.
  */
 static AimdoLogCallback log_callback;
 /* Nothing is called while this is held, so it is safe to take under any lock. */
@@ -32,7 +35,6 @@ static CondVar log_queue_filled;
 static char log_buffers[2][LOG_QUEUE_BYTES];
 static char *log_pending = log_buffers[0];
 static size_t log_pending_bytes;
-static uint64_t log_dropped;
 static bool log_delivering;
 
 static void log_write_stderr(const char *message) {
@@ -97,42 +99,39 @@ void set_log_callback(AimdoLogCallback callback) {
     mutex_unlock(log_queue_lock);
 }
 
-/* False when no callback is registered and the caller writes the line itself. */
+/* False when the caller must write the line itself: no callback is registered,
+ * or the queue is full and this thread must not wait for the reader.
+ */
 static bool log_queue_line(int level, const char *message) {
     LogLine line = { .level = level, .length = (uint32_t)strlen(message) + 1 };
-    bool registered;
+    bool queued;
 
     if (!log_callback) {
         return false;
     }
 
     mutex_lock(log_queue_lock);
-    registered = log_callback != NULL;
-    if (registered) {
-        /* A full queue drops the line: this thread must not wait for the reader. */
-        if (sizeof(line) + line.length > LOG_QUEUE_BYTES - log_pending_bytes) {
-            log_dropped++;
-        } else {
-            memcpy(log_pending + log_pending_bytes, &line, sizeof(line));
-            memcpy(log_pending + log_pending_bytes + sizeof(line), message, line.length);
-            log_pending_bytes += sizeof(line) + line.length;
-            condvar_signal(log_queue_filled);
-        }
+    queued = log_callback && sizeof(line) + line.length <= LOG_QUEUE_BYTES - log_pending_bytes;
+    if (queued) {
+        memcpy(log_pending + log_pending_bytes, &line, sizeof(line));
+        memcpy(log_pending + log_pending_bytes + sizeof(line), message, line.length);
+        log_pending_bytes += sizeof(line) + line.length;
+        condvar_signal(log_queue_filled);
     }
     mutex_unlock(log_queue_lock);
-    return registered;
+    return queued;
 }
 
 /* Hands the queued lines to the callback on the calling thread, in the order
  * they were logged, and returns how many. With nothing queued it waits up to
- * wait_ms for a line. One thread delivers at a time; another caller gets 0.
+ * wait_ms for a line, also while no callback is registered. One thread
+ * delivers at a time; another caller gets 0.
  */
 SHARED_EXPORT
 int deliver_log_lines(unsigned int wait_ms) {
     AimdoLogCallback callback;
     char *lines;
     size_t bytes;
-    uint64_t dropped;
     int delivered = 0;
 
     if (!log_queue_lock) {
@@ -140,7 +139,7 @@ int deliver_log_lines(unsigned int wait_ms) {
     }
 
     mutex_lock(log_queue_lock);
-    if (wait_ms && log_callback && !log_delivering && !log_pending_bytes) {
+    if (wait_ms && !log_delivering && !log_pending_bytes) {
         condvar_wait_ms(log_queue_filled, log_queue_lock, wait_ms);
     }
     callback = log_callback;
@@ -150,10 +149,8 @@ int deliver_log_lines(unsigned int wait_ms) {
     }
     lines = log_pending;
     bytes = log_pending_bytes;
-    dropped = log_dropped;
     log_pending = lines == log_buffers[0] ? log_buffers[1] : log_buffers[0];
     log_pending_bytes = 0;
-    log_dropped = 0;
     log_delivering = true;
     mutex_unlock(log_queue_lock);
 
@@ -164,14 +161,6 @@ int deliver_log_lines(unsigned int wait_ms) {
         callback(line.level, lines + offset + sizeof(line));
         offset += sizeof(line) + line.length;
     }
-    if (dropped) {
-        char message[LOG_LINE_BYTES];
-
-        snprintf(message, sizeof(message), "aimdo: %s:%d:%s:%llu log lines were dropped, the queue was full\n",
-                 __FILE__, __LINE__, get_level_str(WARNING), (ull)dropped);
-        callback(WARNING, message);
-    }
-
     mutex_lock(log_queue_lock);
     log_delivering = false;
     mutex_unlock(log_queue_lock);
