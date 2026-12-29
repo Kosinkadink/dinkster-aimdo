@@ -1,0 +1,9 @@
+conditioning step: 173 passed, 1 warning in 5.09s
+retained step, sandbox without network: 4 failed, 1821 passed, 19 skipped, 1 warning in 196.64s (0:03:16)
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.3]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.4.dev7]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[v1.2.4rc1]
+FAILED tests-unit/release_test.py::test_release_builds_source_distribution_only_for_stable_tags[]
+tests-unit/release_test.py again with network: 12 passed in 7.74s
+conditioning exit=0
+retained exit=1

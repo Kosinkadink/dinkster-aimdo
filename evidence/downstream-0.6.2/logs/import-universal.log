@@ -1,0 +1,9 @@
+nvidia nodes 0 | cuda available False | python 3.13.14 | torch 2.15.0+cu132
+dinkster-inference 0.1.2 from venv313u/lib/python3.13/site-packages/dinkster_inference/sd.py
+requires ['comfy-kitchen==0.2.45', 'dinkster-aimdo==0.6.2']
+dinkster-aimdo 0.6.2 from venv313u/lib/python3.13/site-packages/dinkster_aimdo/control.py | comfy-kitchen 0.2.45
+device cpu | vram state VRAMState.DISABLED
+control.trim_pool (device_id: int, shortfall: int) -> dinkster_aimdo.control.PoolTrim | PoolTrim True | trim_graph_pool False
+inference's lookup: True
+trim_pool before init raises RuntimeError: dinkster-aimdo is not initialized
+init -> False | init_devices -> False
