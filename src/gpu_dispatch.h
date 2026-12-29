@@ -52,6 +52,10 @@ typedef CUresult (CUDAAPI *PFN_cuEventRecord)(CUevent hEvent, CUstream hStream);
 typedef CUresult (CUDAAPI *PFN_cuEventSynchronize)(CUevent hEvent);
 typedef CUresult (CUDAAPI *PFN_cuDeviceGetLuid)(char *luid, unsigned int *deviceNodeMask,
                                                 CUdevice dev);
+typedef CUresult (CUDAAPI *PFN_cuDeviceGetDefaultMemPool)(CUmemoryPool *pool, CUdevice dev);
+typedef CUresult (CUDAAPI *PFN_cuMemPoolGetAttribute)(CUmemoryPool pool, CUmemPool_attribute attr,
+                                                      void *value);
+typedef CUresult (CUDAAPI *PFN_cuMemPoolTrimTo)(CUmemoryPool pool, size_t min_bytes_to_keep);
 
 typedef struct AimdoCudaDispatch {
     PFN_cuInit p_cuInit;
@@ -89,6 +93,13 @@ typedef struct AimdoCudaDispatch {
     PFN_cuEventRecord p_cuEventRecord;
     PFN_cuEventSynchronize p_cuEventSynchronize;
     PFN_cuDeviceGetLuid p_cuDeviceGetLuid;
+    /* The device's default memory pool, which PyTorch's cudaMallocAsync backend
+     * allocates from. A driver or a runtime without these still starts, and
+     * aimdo_pool_trim() then reports that it cannot trim.
+     */
+    PFN_cuDeviceGetDefaultMemPool p_cuDeviceGetDefaultMemPool;
+    PFN_cuMemPoolGetAttribute p_cuMemPoolGetAttribute;
+    PFN_cuMemPoolTrimTo p_cuMemPoolTrimTo;
 } AimdoCudaDispatch;
 
 extern AimdoCudaDispatch g_cuda;

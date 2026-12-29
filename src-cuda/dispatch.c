@@ -87,6 +87,12 @@ static const DispatchSymbol dispatch_symbols[] = {
 #endif
 };
 
+static const DispatchSymbol optional_symbols[] = {
+    { (void **)&g_cuda.p_cuDeviceGetDefaultMemPool, "cuDeviceGetDefaultMemPool", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
+    { (void **)&g_cuda.p_cuMemPoolGetAttribute, "cuMemPoolGetAttribute", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
+    { (void **)&g_cuda.p_cuMemPoolTrimTo, "cuMemPoolTrimTo", CU_GET_PROC_ADDRESS_LEGACY_STREAM },
+};
+
 static const char *const cuda_library_names[] = {
 #if defined(_WIN32) || defined(_WIN64)
     "nvcuda.dll",
@@ -234,6 +240,17 @@ bool aimdo_cuda_runtime_init(void) {
             return false;
         }
         *dispatch_symbols[i].slot = resolved;
+    }
+
+    for (size_t i = 0; i < ARRAY_SIZE(optional_symbols); i++) {
+        void *resolved = NULL;
+
+        if (g_cuda.p_cuGetProcAddress(optional_symbols[i].symbol, &resolved,
+                                      AIMDO_CUDA_ABI_VERSION,
+                                      optional_symbols[i].flags, NULL) != CUDA_SUCCESS) {
+            resolved = NULL;
+        }
+        *optional_symbols[i].slot = resolved;
     }
 
     if (g_cuda.p_cuInit(0) != CUDA_SUCCESS) {

@@ -46,6 +46,8 @@ typedef struct AimdoContext {
     bool _vbars_dirty;
     bool _allocations_dirty;
     bool _integrated_device;
+    /* Allocation graphs active on the device, on any thread. Guarded by allocations_lock(). */
+    int _graphs_active;
     VramBuffer *_vmm_table[VMM_HASH_SIZE];
     SizeEntry *_size_table[SIZE_HASH_SIZE];
     void *_size_table_lock;
@@ -90,6 +92,7 @@ bool set_devctx_for_current_cuda_device(void);
 #define vbars_dirty                 (g_devctx->_vbars_dirty)
 #define allocations_dirty           (g_devctx->_allocations_dirty)
 #define integrated_device           (g_devctx->_integrated_device)
+#define graphs_active               (g_devctx->_graphs_active)
 #define vmm_table                   (g_devctx->_vmm_table)
 #define size_table                  (g_devctx->_size_table)
 #define size_table_lock             (g_devctx->_size_table_lock)

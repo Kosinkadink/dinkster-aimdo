@@ -153,6 +153,41 @@ bool malloc_graph_sync_paused(void) {
     return active_graph && active_graph->sync_paused;
 }
 
+static void count_active(const MallocGraph *g, int change) {
+    AimdoContext *current = g_devctx;
+
+    /* By its number: the device may have been cleaned up under a graph that is being destroyed. */
+    if (set_devctx_for_device(g->device)) {
+        allocations_lock();
+        graphs_active += change;
+        allocations_unlock();
+    }
+    set_devctx(current);
+}
+
+/* Makes `g`, or no graph, the thread's active one. Its device counts the graphs
+ * active on it, for a caller on another thread that must not make the device
+ * wait, or take its memory, while one records.
+ */
+static void set_active(MallocGraph *g) {
+    if (active_graph) {
+        count_active(active_graph, -1);
+    }
+    active_graph = g;
+    if (g) {
+        count_active(g, 1);
+    }
+}
+
+bool malloc_graph_device_active(void) {
+    bool active;
+
+    allocations_lock();
+    active = graphs_active > 0;
+    allocations_unlock();
+    return active;
+}
+
 static void free_small_ranges(SmallRange *range) {
     while (range) {
         SmallRange *next = range->next;
@@ -693,12 +728,12 @@ static bool abort_graph(MallocGraph *g) {
         g->state = state;
         if (!materialize(g, state->cursor) || !collect_rogue_candidates(g)) {
             g->state = top;
-            active_graph = NULL;
+            set_active(NULL);
             return false;
         }
     }
     g->state = top;
-    active_graph = NULL;
+    set_active(NULL);
 
     if (!handoff_rogues(g)) {
         return false;
@@ -1101,7 +1136,7 @@ SHARED_EXPORT void *malloc_graph_create(void *devctx, CUstream stream, bool asse
     if (!push_stack(g, &g->root, true)) {
         goto fail_small_address;
     }
-    active_graph = g;
+    set_active(g);
     return g;
 
 fail_small_address:
@@ -1149,7 +1184,7 @@ SHARED_EXPORT bool malloc_graph_push(void *handle, const char *name) {
             return false;
         }
         g->complete = false;
-        active_graph = g;
+        set_active(g);
         return true;
     }
     if (g != active_graph) {
@@ -1218,7 +1253,7 @@ SHARED_EXPORT int malloc_graph_pop(void *handle) {
 
     if (!g->state) {
         g->complete = true;
-        active_graph = NULL;
+        set_active(NULL);
     }
     return result;
 }

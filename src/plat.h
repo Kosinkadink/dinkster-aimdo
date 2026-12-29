@@ -96,6 +96,9 @@ void *aimdo_find_loaded_module(const char *const *libraries, size_t library_coun
 #define cuEventRecord               g_cuda.p_cuEventRecord
 #define cuEventSynchronize          g_cuda.p_cuEventSynchronize
 #define cuDeviceGetLuid             g_cuda.p_cuDeviceGetLuid
+#define cuDeviceGetDefaultMemPool   g_cuda.p_cuDeviceGetDefaultMemPool
+#define cuMemPoolGetAttribute       g_cuda.p_cuMemPoolGetAttribute
+#define cuMemPoolTrimTo             g_cuda.p_cuMemPoolTrimTo
 
 #define MAX(a, b) (((a) > (b)) ? (a) : (b))
 #define MIN(a, b) (((a) < (b)) ? (a) : (b))
@@ -189,6 +192,22 @@ static inline ssize_t budget_deficit(size_t size) {
     return deficit;
 }
 
+/* Makes the device's budget be polled again now, whatever it was polled last:
+ * for a caller that has just changed what the poll reads.
+ */
+static inline void budget_poll_again(void) {
+    const char *method = "unknown";
+
+    allocations_lock();
+#if defined(_WIN32) || defined(_WIN64)
+    wddm_timestamp_last_check -= 2000;
+#else
+    control_timestamp_last_check -= 2000;
+#endif
+    poll_budget_deficit(&method);
+    allocations_unlock();
+}
+
 static inline int check_cu_impl(CUresult res, const char *label, int oom_level, int error_level) {
     if (res != CUDA_SUCCESS) {
         const char* desc;
@@ -266,6 +285,8 @@ extern _Thread_local bool vbars_inside_allocation;
 bool vbars_init(void);
 void vbars_cleanup(void);
 bool vbars_free(ssize_t size);
+/* False on a thread inside a CUDA allocation or inside a page-out callback. */
+bool vbars_callbacks_allowed(void);
 SHARED_EXPORT
 uint64_t vbars_analyze(void *devctx, bool only_dirty);
 
@@ -283,6 +304,8 @@ int aimdo_cuda_free_async(CUdeviceptr devPtr, CUstream hStream,
 bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream, int *result);
 bool malloc_graph_free(CUdeviceptr ptr, CUstream stream, int *result);
 bool malloc_graph_sync_paused(void);
+/* Whether any thread has an allocation graph active on the current device. */
+bool malloc_graph_device_active(void);
 
 bool allocations_init(void);
 void allocations_cleanup(void);
