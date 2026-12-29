@@ -43,6 +43,7 @@ see examples/example.py
 * Applications should order their tensor allocations in the VBAR in load-priority order with the lowest addresses for the highest priority weights.
 * Calling `fault()` on a weight that is higher priority than other weights will cause those lower priority weights to get freed to make space.
 * Having a weight evicted sets that VBAR's watermark to that weight's level. Any weights in the same VBAR above the watermark automatically fail the `fault()` API. This avoids constantly faulting in all weights each model iteration while allowing the application to just blindly call `fault()` every layer and check the results. There is no need for the application to manage any VRAM quotas or watermarks.
+* Room is sometimes needed while weights are pinned. Pinned weights stay until `unpin()`, and weights below them are freed in their place. When the pins are released, the weights at the top go instead and the watermark returns to where the room alone would have put it; the weights freed lower down come back on their next `fault()`.
 * Existing VBARs can be pushed to top priority with the `prioritize()` API. This allows use of an already loaded or partially model (e.g. using the same model twice in a complex workflow). Using `prioritize` resets the offload watermark of that model to no offloading, giving its weights priority over any other currently loaded models.
 
 ---

@@ -11,6 +11,8 @@
 typedef struct ResidentPage {
     CUmemGenericAllocationHandle handle;
     uint32_t pin_count;
+    /* A walk for room has counted the page as pinned, and it has been pinned ever since. */
+    bool passed;
     size_t serial;
 } ResidentPage;
 
@@ -32,6 +34,17 @@ typedef struct ModelVBAR {
     size_t nr_pages;
     size_t watermark;
     size_t watermark_limit;
+    /* Positions the watermark was lowered below, for room, without a page being
+     * freed there, counted from the first pinned page on: the pinned pages and
+     * the absent pages under them. A pinned page goes when it is unpinned, and
+     * a page freed further down stood in for it, so the watermark is this much
+     * lower than the room cost. vbar_unpin() raises it again by the count. The
+     * count is never more than the watermark fell since it was last cleared,
+     * and the owner setting the watermark clears it. A page is counted once for
+     * as long as it stays pinned: one that outlived a raise does not go, so it
+     * earns no second one.
+     */
+    size_t passed;
 
     int device;
 
@@ -313,8 +326,24 @@ static inline int mod1(ModelVBAR *mv, size_t page_nr, bool do_free, bool do_unpi
     }
     if (do_unpin) {
         rp->pin_count = 0;
+        rp->passed = false;
     }
     return do_free;
+}
+
+/* A walk for room lowers the watermark below a page that mod1() just left. */
+static inline void count_passed(ModelVBAR *mv, int freed) {
+    ResidentPage *rp = &mv->residency_map[mv->watermark - 1];
+
+    if (freed) {
+        return;
+    }
+    if (!rp->handle) {
+        mv->passed += mv->passed != 0;
+    } else if (!rp->passed) {
+        rp->passed = true;
+        mv->passed++;
+    }
 }
 
 static bool vbars_free_locked(ssize_t size) {
@@ -350,6 +379,7 @@ static bool vbars_free_locked(ssize_t size) {
             if (freed < 0) {
                 return false;
             }
+            count_passed(i, freed);
             pages_needed -= freed;
         }
     }
@@ -421,6 +451,7 @@ static bool vbars_free_for_vbar(ModelVBAR *mv, size_t target, ssize_t surplus) {
             if (freed < 0) {
                 return false;
             }
+            count_passed(i, freed);
             if (freed) {
                 surplus += (ssize_t)VBAR_PAGE_SIZE;
                 cursor = spend_surplus_on_cursor(mv, target, cursor, &surplus);
@@ -545,6 +576,7 @@ bool vbar_set_watermark(void *devctx, void *vbar, uint64_t size) {
     }
 
     mv->watermark = watermark;
+    mv->passed = 0;
     call_leave();
     return true;
 }
@@ -579,6 +611,7 @@ void vbar_prioritize(void *devctx, void *vbar, uint64_t clamp) {
     insert_vbar(mv);
 
     mv->watermark = mv->nr_pages;
+    mv->passed = 0;
     call_leave();
 }
 
@@ -729,6 +762,23 @@ bool vbar_unpin(void *devctx, void *vbar, uint64_t offset, uint64_t size) {
         if (rp->pin_count) {
             rp->pin_count--;
         }
+        if (!rp->pin_count) {
+            rp->passed = false;
+        }
+    }
+    /* Pages a walk for room could not take are being released. Of those it
+     * passed, the ones at the top go now in place of the pages it took below,
+     * and as many more as the device is still short; the rest stay. This comes
+     * before any writeback, so a call that fails has settled it all the same.
+     */
+    if (mv->passed && page_end > mv->watermark) {
+        ssize_t deficit = budget_deficit(0);
+        size_t still_short = deficit > 0 ? VBAR_GET_PAGE_NR_UP((size_t)deficit) : 0;
+
+        if (mv->passed > still_short) {
+            mv->watermark = MIN(mv->watermark + mv->passed - still_short, mv->nr_pages);
+        }
+        mv->passed = 0;
     }
     /* Release every consumer pin even if a subsequent writeback fails. */
     for (uint64_t page_nr = VBAR_GET_PAGE_NR(offset); page_nr < page_end && page_nr < mv->nr_pages; page_nr++) {
@@ -945,6 +995,7 @@ int64_t vbar_free_memory(void *devctx, void *vbar, uint64_t size) {
             call_leave();
             return -1;
         }
+        count_passed(mv, freed);
         pages_to_free -= freed;
         pages_freed += freed;
     }
