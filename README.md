@@ -74,6 +74,12 @@ such as macOS. It holds no library: the package imports and `control.init()`
 returns `False`. pip installs it only where no native wheel fits. It is not
 part of the GitHub Release or its manifest.
 
+## Testing
+
+Development tests use standard GIL Python 3.14, the default in `.python-version`.
+Run them with `python -m unittest discover -s tests -p 'test_*.py'`.
+Native wheels still target the Python 3.12 stable ABI.
+
 ## Caveats:
 
 * There is no real way for this allocator to tell the difference between high usage and bad fragmentation in the pytorch caching allocator. As we always return success to the pytorch caching allocator it experiences no pressure while weights are being offloaded which means it can run in an extremely fragmented mode. The assumption is model weight access patterns are reasonably regular over blocks or iterations and it finds a good set of sizes to cache. What you should generally do though, is completely flush the pytorch caching allocator before each new model run, which avoids completely un-used reservations from taking priority over the next models weights.

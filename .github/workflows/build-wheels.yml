@@ -31,7 +31,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
-          python-version: '3.12'
+          python-version: '3.14'
       - run: python -m unittest discover -s tests -p 'test_*.py'
 
   build_wheels:
@@ -142,7 +142,7 @@ jobs:
       fail-fast: false
       matrix:
         wheel: [linux-x86_64, windows-amd64, none, none-on-macos]
-        python: ['3.12', '3.13', '3.14']
+        python: ['3.14']
         include:
           - wheel: linux-x86_64
             artifact: wheels-linux-x86_64
