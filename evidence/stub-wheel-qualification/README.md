@@ -20,3 +20,9 @@ and torch 2.15.0+cu132 and the other requirements on the path; the stub environm
 native AIMDO library. No macOS, Windows or aarch64 machine was used.
 
 Results are in `logs/`.
+
+## Candidate wheels named 0.6.2
+
+`candidate-0.6.2-wheels.sha256` lists the five wheels of run 52492696747
+(`dev/release-candidate-0.6.2-2374` fa4df148). `logs/selection-0.6.2.txt` is `select.sh` run on
+those five, with the version in it changed to 0.6.2.
