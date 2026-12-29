@@ -1,0 +1,9 @@
+torch imported: False
+LOG INFO root: dinkster-aimdo failed to load: LANE/aimdo-stub/venv-stub/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so: cannot open shared object file: No such file or directory
+LOG INFO root: NOTE: dinkster-aimdo currently only supports Nvidia and AMD GPUs
+LOG WARNING dinkster.workers.aimdo: dinkster_aimdo.control.init() returned False; process continues without successful aimdo bootstrap
+bootstrap_aimdo(True) -> (False, None)
+LOG INFO root: dinkster-aimdo failed to load: LANE/aimdo-stub/venv-stub/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so: cannot open shared object file: No such file or directory
+LOG INFO root: NOTE: dinkster-aimdo currently only supports Nvidia and AMD GPUs
+LOG WARNING dinkster.workers.aimdo: dinkster_aimdo.control.init() returned False; process continues without successful aimdo bootstrap
+bootstrap_aimdo(True, simple_vram_headroom=1<<30) -> (False, 1073741824)

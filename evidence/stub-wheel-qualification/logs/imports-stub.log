@@ -1,0 +1,35 @@
+python 3.13.14 torch 2.15.0+cu132 cuda available False nvidia nodes 0
+dinkster-aimdo 0.6.2.post2 wheel tag ['Tag: py3-none-any']
+native libraries on sys.path: []
+import dinkster_inference.memory_management ok
+LOG INFO Checkpoint files will always be loaded safely.
+LOG INFO Total VRAM 64002 MB, total RAM 64002 MB
+LOG INFO pytorch version: 2.15.0+cu132
+LOG INFO Set vram state to: DISABLED
+LOG INFO Device: cpu
+import dinkster_inference.model_management ok
+LOG INFO Using sub quadratic optimization for attention, if you have memory or speed issues try using: --use-split-cross-attention
+import dinkster_inference.model_patcher ok
+import dinkster_inference.model_prefetch ok
+import dinkster_inference.ops ok
+import dinkster_inference.pinned_memory ok
+import dinkster_inference.storage ok
+import dinkster_inference.utils ok
+import dinkster_inference.sd ok
+import dinkster_inference.samplers ok
+import dinkster_inference.offloader_writeback ok
+import dinkster_inference.memory_reservations ok
+dinkster_aimdo modules loaded: ['dinkster_aimdo', 'dinkster_aimdo.control', 'dinkster_aimdo.host_buffer', 'dinkster_aimdo.malloc_graph', 'dinkster_aimdo.model_mmap', 'dinkster_aimdo.model_vbar', 'dinkster_aimdo.storage', 'dinkster_aimdo.torch', 'dinkster_aimdo.vram_buffer']
+control.lib before init: None | aimdo_enabled: False
+LOG INFO dinkster-aimdo failed to load: LANE/aimdo-stub/venv-stub/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so: cannot open shared object file: No such file or directory
+LOG INFO NOTE: dinkster-aimdo currently only supports Nvidia and AMD GPUs
+control.init() -> False
+LOG INFO dinkster-aimdo failed to load: LANE/aimdo-stub/venv-stub/lib/python3.13/site-packages/dinkster_aimdo/aimdo.so: cannot open shared object file: No such file or directory
+LOG INFO NOTE: dinkster-aimdo currently only supports Nvidia and AMD GPUs
+control.init('cuda') -> False | lib loaded: False
+init_devices([0]) -> False
+c.get_total_vram_usage() -> 0
+c.trim_pool(0, 1) raises RuntimeError dinkster-aimdo is not initialized
+c.analyze() -> None
+c.deinit() -> None
+device cpu | vram state VRAMState.DISABLED

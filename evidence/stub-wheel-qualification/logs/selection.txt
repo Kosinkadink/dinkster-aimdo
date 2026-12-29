@@ -1,0 +1,17 @@
+pip 26.1.2
+target | four native only | native + py3-none-any | native + macOS-only
+Linux x86_64, CPython 3.12 | cp312-abi3-manylinux2014_x86_64 | cp312-abi3-manylinux2014_x86_64 | cp312-abi3-manylinux2014_x86_64
+Linux x86_64, CPython 3.13 | cp312-abi3-manylinux2014_x86_64 | cp312-abi3-manylinux2014_x86_64 | cp312-abi3-manylinux2014_x86_64
+Linux x86_64, CPython 3.14 | cp312-abi3-manylinux2014_x86_64 | cp312-abi3-manylinux2014_x86_64 | cp312-abi3-manylinux2014_x86_64
+Linux aarch64, CPython 3.13 | cp312-abi3-manylinux2014_aarch64 | cp312-abi3-manylinux2014_aarch64 | cp312-abi3-manylinux2014_aarch64
+Windows amd64, CPython 3.13 | cp312-abi3-win_amd64 | cp312-abi3-win_amd64 | cp312-abi3-win_amd64
+Windows arm64, CPython 3.13 | cp312-abi3-win_arm64 | cp312-abi3-win_arm64 | cp312-abi3-win_arm64
+macOS 14 arm64, CPython 3.12 | none | py3-none-any | py3-none-macosx_11_0_universal2
+macOS 15 arm64, CPython 3.14 | none | py3-none-any | py3-none-macosx_11_0_universal2
+macOS 13 x86_64, CPython 3.12 | none | py3-none-any | py3-none-macosx_11_0_universal2
+macOS 10.13 x86_64, CPython 3.12 | none | py3-none-any | none
+Linux x86_64, free-threaded CPython 3.13 | none | py3-none-any | none
+Windows amd64, free-threaded CPython 3.14 | none | py3-none-any | none
+Linux x86_64 musl, CPython 3.12 | none | py3-none-any | none
+Windows 32-bit, CPython 3.12 | none | py3-none-any | none
+Linux x86_64, CPython 3.11 | none | none | none

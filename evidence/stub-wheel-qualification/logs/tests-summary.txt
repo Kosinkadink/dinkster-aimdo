@@ -1,0 +1,6 @@
+== stub wheel
+955 passed, 1 skipped, 1 warning in 70.22s (0:01:10)
+== native wheel
+955 passed, 1 skipped, 1 warning in 68.48s (0:01:08)
+stub exit=0
+native exit=0

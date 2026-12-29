@@ -1,0 +1,5 @@
+torch imported: False
+LOG INFO dinkster.workers.aimdo: dinkster_aimdo.control.init() completed successfully
+bootstrap_aimdo(True) -> (True, None)
+LOG INFO dinkster.workers.aimdo: dinkster_aimdo.control.init() completed successfully with simple_vram_headroom=1073741824 bytes
+bootstrap_aimdo(True, simple_vram_headroom=1<<30) -> (True, 1073741824)
