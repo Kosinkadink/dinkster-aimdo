@@ -1,0 +1,21 @@
+=== 01-classified-library-files: start 12:18:13
+=== 01-classified-library-files: exit 0 at 12:18:13
+=== 02-dependency-declarations: start 12:18:13
+=== 02-dependency-declarations: exit 0 at 12:18:15
+=== 03-upstream-parity: start 12:18:15
+=== 03-upstream-parity: exit 0 at 12:18:20
+=== 04-build-wheel: start 12:18:20
+=== 04-build-wheel: exit 0 at 12:18:22
+=== 05-install: start 12:18:22
+=== 05-install: exit 0 at 12:19:15
+=== 06-standalone-imports: start 12:19:16
+=== 06-standalone-imports: exit 0 at 12:19:18
+=== 07-ruff: start 12:19:18
+=== 07-ruff: exit 0 at 12:19:18
+=== 08-hook-cache-and-padding: start 12:19:18
+=== 08-hook-cache-and-padding: exit 0 at 12:19:21
+=== 09-conditioning: start 12:19:21
+=== 09-conditioning: exit 0 at 12:19:31
+=== 10-retained: start 12:19:31
+=== 10-retained: exit 0 at 12:22:35
+=== done 12:22:35
