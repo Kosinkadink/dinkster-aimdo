@@ -3,7 +3,8 @@
 
 The wheel must declare Python 3.12 or newer and carry the expected tags, the
 same in its file name and in its WHEEL file. The running Python must install it
-and import the package from the installed files.
+and import the package from the installed files. A stub wheel must also import
+without its library and report that from init.
 """
 
 from __future__ import annotations
@@ -23,6 +24,13 @@ KINDS = {
     "stub": ("py3-none", 0),
 }
 MACHINES = ("x86_64", "aarch64", "amd64", "arm64")
+# What a host may rely on where the stub is installed: every module that needs no torch
+# imports, and init says there is no library instead of raising.
+STUB_CONTRACT = """
+from dinkster_aimdo import control, host_buffer, malloc_graph, model_mmap, model_vbar, storage, vram_buffer
+assert control.init() is False and control.lib is None
+assert control.init_devices([0]) is False
+"""
 
 
 def wheel_tags(name: str, wheel_file: str, kind: str) -> list[str]:
@@ -92,6 +100,8 @@ def check_wheel(wheel: Path, kind: str) -> None:
             cwd=directory,
             check=True,
         ).stdout.strip()
+        if kind == "stub":
+            subprocess.run([sys.executable, "-c", STUB_CONTRACT], cwd=directory, check=True)
     installed = subprocess.run(
         [sys.executable, "-m", "pip", "show", "dinkster-aimdo"],
         capture_output=True,

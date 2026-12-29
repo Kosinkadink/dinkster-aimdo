@@ -61,13 +61,18 @@ Windows arm64 native wheels to PyPI and the matching GitHub Release. Install
 an exact release from PyPI with:
 
 ```shell
-pip install dinkster-aimdo==0.5.5.post2
+pip install dinkster-aimdo==0.6.2
 ```
 
 The distribution name is `dinkster-aimdo`; import it as `dinkster_aimdo`.
 Each GitHub Release also includes a JSON manifest that records
 the exact source commit and every native wheel's filename, platform tags, byte
-size, and SHA-256 hash. The pure-Python stub wheel is not part of this channel.
+size, and SHA-256 hash.
+
+PyPI also carries a pure-Python wheel for every platform no native wheel fits,
+such as macOS. It holds no library: the package imports and `control.init()`
+returns `False`. pip installs it only where no native wheel fits. It is not
+part of the GitHub Release or its manifest.
 
 ## Caveats:
 
