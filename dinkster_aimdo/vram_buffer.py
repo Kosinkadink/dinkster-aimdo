@@ -14,8 +14,8 @@ if lib is not None:
     lib.vrambuf_create.argtypes = [ctypes.c_int, ctypes.c_size_t]
     lib.vrambuf_create.restype = ctypes.c_void_p
 
-    lib.vrambuf_grow.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
-    lib.vrambuf_grow.restype = ctypes.c_bool
+    lib.vrambuf_grow_status.argtypes = [ctypes.c_void_p, ctypes.c_size_t]
+    lib.vrambuf_grow_status.restype = ctypes.c_int
 
     lib.vrambuf_get.argtypes = [ctypes.c_void_p]
     lib.vrambuf_get.restype = ctypes.c_uint64
@@ -45,8 +45,11 @@ class VRAMBuffer:
         size = int(size)
         required_size = size + offset
         if required_size > self._allocated:
-            if not lib.vrambuf_grow(self._ptr, required_size):
-                raise RuntimeError(f"VRAM grow failed: {required_size} bytes")
+            status = lib.vrambuf_grow_status(self._ptr, required_size)
+            if status == control.CUDA_ERROR_OUT_OF_MEMORY:
+                raise control.device_out_of_memory(f"VRAM grow failed: {required_size} bytes, device out of memory")
+            if status:
+                raise RuntimeError(f"VRAM grow failed: {required_size} bytes (CUDA error {status})")
 
             self._allocated = (required_size + self._chunk_size - 1) & ~(self._chunk_size - 1)
 

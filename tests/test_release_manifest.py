@@ -26,10 +26,12 @@ PLATFORMS = (
 
 
 class ReleaseManifestTests(unittest.TestCase):
-    def make_wheels(self, root: Path, platforms: tuple[str, ...] = PLATFORMS) -> list[Path]:
+    def make_wheels(
+        self, root: Path, platforms: tuple[str, ...] = PLATFORMS, python_tag: str = "cp312"
+    ) -> list[Path]:
         wheels = []
         for index, platform_tag in enumerate(platforms):
-            wheel = root / f"dinkster_aimdo-{VERSION}-cp39-abi3-{platform_tag}.whl"
+            wheel = root / f"dinkster_aimdo-{VERSION}-{python_tag}-abi3-{platform_tag}.whl"
             wheel.write_bytes(f"wheel-{index}".encode())
             wheels.append(wheel)
         return wheels
@@ -80,6 +82,18 @@ class ReleaseManifestTests(unittest.TestCase):
             wheels = self.make_wheels(root)
             wheels[0] = wheels[0].rename(wheels[0].with_name(wheels[0].name.replace(VERSION, "9.9")))
             with self.assertRaisesRegex(ValueError, "version does not match"):
+                manifest_builder.build_manifest(
+                    wheels,
+                    repository="Kosinkadink/dinkster-aimdo",
+                    release_tag=f"v{VERSION}",
+                    version=VERSION,
+                    source_commit=COMMIT,
+                )
+
+    def test_wheel_for_an_older_python_is_rejected(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            wheels = self.make_wheels(Path(directory), python_tag="cp39")
+            with self.assertRaisesRegex(ValueError, "cp312 stable ABI"):
                 manifest_builder.build_manifest(
                     wheels,
                     repository="Kosinkadink/dinkster-aimdo",

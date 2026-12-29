@@ -41,9 +41,13 @@ typedef struct AimdoContext {
     uint64_t _control_timestamp_last_check;
     void *_highest_priority; /* ModelVBAR * */
     void *_lowest_priority; /* ModelVBAR * */
+    void *_vbars_lock; /* Mutex */
+    void *_vbar_calls_lock; /* Mutex */
     bool _vbars_dirty;
     bool _allocations_dirty;
     bool _integrated_device;
+    /* Allocation graphs active on the device, on any thread. Guarded by allocations_lock(). */
+    int _graphs_active;
     VramBuffer *_vmm_table[VMM_HASH_SIZE];
     SizeEntry *_size_table[SIZE_HASH_SIZE];
     void *_size_table_lock;
@@ -57,6 +61,7 @@ typedef struct AimdoContext {
 #endif
 #if defined(_WIN32) || defined(_WIN64)
     void *_wddm_adapter; /* IDXGIAdapter3* */
+    void *_dxcore_adapter; /* IDXCoreAdapter* */
     uint64_t _wddm_timestamp_last_check;
 #endif
 } AimdoContext;
@@ -82,9 +87,12 @@ bool set_devctx_for_current_cuda_device(void);
 #define deficit_sync                (g_devctx->_deficit_sync)
 #define highest_priority_p          (*(ModelVBAR **)&g_devctx->_highest_priority)
 #define lowest_priority_p           (*(ModelVBAR **)&g_devctx->_lowest_priority)
+#define vbars_lock                  ((Mutex)g_devctx->_vbars_lock)
+#define vbar_calls_lock             ((Mutex)g_devctx->_vbar_calls_lock)
 #define vbars_dirty                 (g_devctx->_vbars_dirty)
 #define allocations_dirty           (g_devctx->_allocations_dirty)
 #define integrated_device           (g_devctx->_integrated_device)
+#define graphs_active               (g_devctx->_graphs_active)
 #define vmm_table                   (g_devctx->_vmm_table)
 #define size_table                  (g_devctx->_size_table)
 #define size_table_lock             (g_devctx->_size_table_lock)
@@ -96,6 +104,7 @@ bool set_devctx_for_current_cuda_device(void);
 #endif
 #if defined(_WIN32) || defined(_WIN64)
 #define g_wddm_adapter              (*(IDXGIAdapter3 **)&g_devctx->_wddm_adapter)
+#define g_dxcore_adapter            (*(IDXCoreAdapter **)&g_devctx->_dxcore_adapter)
 #define wddm_timestamp_last_check   (g_devctx->_wddm_timestamp_last_check)
 #endif
 #define control_timestamp_last_check (g_devctx->_control_timestamp_last_check)

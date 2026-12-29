@@ -89,12 +89,7 @@ jobs:
             src/*.c src-cuda/dispatch.c src-win/*.c ^
             /Isrc /Isrc-win /IC:/Detours/include /FIcompiler.h /Fe:dinkster_aimdo/aimdo.dll ^
             /link /LIBPATH:%DETOURS_LIB_DIR% ^
-            cfgmgr32.lib dxgi.lib dxguid.lib setupapi.lib detours.lib onecore.lib
-          cl.exe /LD /O2 /D__HIP_PLATFORM_AMD__ ^
-            src/*.c src-hip/dispatch.c src-win/*.c ^
-            /Isrc /Isrc-win /IC:/Detours/include /FIcompiler.h /Fe:dinkster_aimdo/aimdo_rocm.dll ^
-            /link /LIBPATH:%DETOURS_LIB_DIR% ^
-            cfgmgr32.lib dxgi.lib dxguid.lib setupapi.lib detours.lib onecore.lib
+            cfgmgr32.lib dxgi.lib dxguid.lib dxcore.lib setupapi.lib detours.lib onecore.lib
         shell: cmd
 
       - name: Build default Stub Wheel
@@ -129,7 +124,7 @@ jobs:
         env:
           CIBW_MANYLINUX_X86_64_IMAGE: custom-cuda-builder
           CIBW_MANYLINUX_AARCH64_IMAGE: custom-cuda-builder
-          CIBW_BUILD: ${{ matrix.platform == 'linux' && format('cp39-manylinux_{0}', matrix.arch) || format('cp39-win_{0}', matrix.arch) }}
+          CIBW_BUILD: ${{ matrix.platform == 'linux' && format('cp312-manylinux_{0}', matrix.arch) || format('cp312-win_{0}', matrix.arch) }}
           CIBW_BEFORE_BUILD_LINUX: bash ./scripts/build-linux-aimdo.sh
           CIBW_REPAIR_WHEEL_COMMAND_LINUX: "auditwheel repair --exclude libcuda.so.1 -w {dest_dir} {wheel}"
 
@@ -139,9 +134,48 @@ jobs:
           name: wheels-${{ matrix.platform }}-${{ matrix.arch }}
           path: ./wheelhouse/*.whl
 
+  python_range:
+    name: Install the ${{ matrix.wheel }} wheel on Python ${{ matrix.python }}
+    needs: build_wheels
+    runs-on: ${{ matrix.runs_on }}
+    strategy:
+      fail-fast: false
+      matrix:
+        wheel: [linux-x86_64, windows-amd64, none, none-on-macos]
+        python: ['3.12', '3.13', '3.14']
+        include:
+          - wheel: linux-x86_64
+            artifact: wheels-linux-x86_64
+            runs_on: ubuntu-latest
+            kind: native
+          - wheel: windows-amd64
+            artifact: wheels-windows-amd64
+            runs_on: windows-latest
+            kind: native
+          - wheel: none
+            artifact: wheels-none
+            runs_on: ubuntu-latest
+            kind: stub
+          # No native wheel fits macOS, so the pure-Python wheel is what it installs.
+          - wheel: none-on-macos
+            artifact: wheels-none
+            runs_on: macos-latest
+            kind: stub
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ matrix.artifact }}
+          path: dist
+      - name: Install the wheel and import it
+        run: python scripts/check_wheel_python_range.py --kind ${{ matrix.kind }} dist
+
   dinkster_publish:
     name: Publish Dinkster to PyPI
-    needs: [build_wheels, release_contract]
+    needs: [build_wheels, release_contract, python_range]
     runs-on: ubuntu-latest
     if: github.repository == 'Kosinkadink/dinkster-aimdo' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     environment: pypi
@@ -156,30 +190,33 @@ jobs:
           pattern: wheels-*-*
           merge-multiple: true
 
+      # The wheel for every platform no native wheel fits. It holds no library.
+      - name: Download the pure-Python wheel
+        uses: actions/download-artifact@v4
+        with:
+          name: wheels-none
+          path: dist
+
       - name: Verify Dinkster wheel filenames
         shell: bash
         run: |
+          version="${GITHUB_REF_NAME#v}"
           shopt -s nullglob
           wheels=(dist/*.whl)
-          if [ "${#wheels[@]}" -eq 0 ]; then
-            echo "error: no wheels found" >&2
+          native=(dist/dinkster_aimdo-"$version"-cp312-abi3-*.whl)
+          printf '%s\n' "${wheels[@]}"
+          if [ "${#wheels[@]}" -ne 5 ] || [ "${#native[@]}" -ne 4 ] ||
+             [ ! -f "dist/dinkster_aimdo-$version-py3-none-any.whl" ]; then
+            echo "error: expected four native wheels and the pure-Python wheel of version $version" >&2
             exit 1
           fi
-          printf '%s\n' "${wheels[@]}"
-          for wheel in "${wheels[@]}"; do
-            filename="${wheel##*/}"
-            if [[ "$filename" != dinkster_aimdo-* ]]; then
-              echo "error: unexpected wheel filename: $filename" >&2
-              exit 1
-            fi
-          done
 
       - name: Publish to PyPI
         uses: pypa/gh-action-pypi-publish@release/v1
 
   dinkster_release:
     name: Publish Dinkster native wheel release
-    needs: [build_wheels, release_contract]
+    needs: [build_wheels, release_contract, python_range]
     runs-on: ubuntu-latest
     if: github.repository == 'Kosinkadink/dinkster-aimdo' && github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     permissions:

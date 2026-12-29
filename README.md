@@ -5,9 +5,12 @@ This project is a pytorch VRAM allocator that implements on-demand offloading of
 ## Support:
 
 * **Nvidia GPUs** (CUDA) **and AMD GPUs** (ROCm/HIP)
+* **Python 3.12+**
 * **PyTorch 2.8+**
 * **CUDA 12.8+** (Nvidia) / **ROCm 7+** (AMD)
 * **Windows 11+** / **Linux** as per python ManyLinux support
+
+Published wheels carry the CUDA library only. The HIP backend stays in the source and is built on request: on Linux `AIMDO_BUILD_ROCM=1 scripts/build-linux-aimdo.sh` also builds `aimdo_rocm.so`; on Windows compile `src-hip/dispatch.c` in place of `src-cuda/dispatch.c` with `/D__HIP_PLATFORM_AMD__` into `aimdo_rocm.dll`.
 
 ---
 
@@ -58,13 +61,18 @@ Windows arm64 native wheels to PyPI and the matching GitHub Release. Install
 an exact release from PyPI with:
 
 ```shell
-pip install dinkster-aimdo==0.5.5.post2
+pip install dinkster-aimdo==0.6.2
 ```
 
 The distribution name is `dinkster-aimdo`; import it as `dinkster_aimdo`.
 Each GitHub Release also includes a JSON manifest that records
 the exact source commit and every native wheel's filename, platform tags, byte
-size, and SHA-256 hash. The pure-Python stub wheel is not part of this channel.
+size, and SHA-256 hash.
+
+PyPI also carries a pure-Python wheel for every platform no native wheel fits,
+such as macOS. It holds no library: the package imports and `control.init()`
+returns `False`. pip installs it only where no native wheel fits. It is not
+part of the GitHub Release or its manifest.
 
 ## Caveats:
 

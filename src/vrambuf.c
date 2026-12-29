@@ -84,24 +84,26 @@ void *vrambuf_create(int device, size_t max_size) {
     return (void *)buf;
 }
 
+/* Returns CUDA_SUCCESS, or why the buffer did not grow:
+ * - CUDA_ERROR_OUT_OF_MEMORY only when the driver had no memory for it once the
+ *   VBAR pages that could be given up were;
+ * - CUDA_ERROR_INVALID_VALUE for a size beyond the reservation, or a device the
+ *   library was not started on;
+ * - CUDA_ERROR_UNKNOWN when a VBAR page could not be saved before it was given up;
+ * - any other failure of the driver as the driver reported it.
+ */
 SHARED_EXPORT
-bool vrambuf_grow(void *arg, size_t required_size) {
+int vrambuf_grow_status(void *arg, size_t required_size) {
     VramBuffer *buf = (VramBuffer *)arg;
     size_t grow_to;
     CUmemGenericAllocationHandle handle;
     CUresult err;
 
-    if (!buf) {
-        return false;
-    }
-    if (!set_devctx_for_device(buf->device)) {
-        return false;
-    }
-    if (required_size > buf->max_size) {
-        return false;
+    if (!buf || !set_devctx_for_device(buf->device) || required_size > buf->max_size) {
+        return CUDA_ERROR_INVALID_VALUE;
     }
     if (required_size <= buf->allocated) {
-        return true;
+        return CUDA_SUCCESS;
     }
 
     grow_to = ALIGN_UP(required_size, VRAM_CHUNK_SIZE);
@@ -109,7 +111,9 @@ bool vrambuf_grow(void *arg, size_t required_size) {
         grow_to = buf->max_size;
     }
 
-    vbars_free(budget_deficit(grow_to - buf->allocated));
+    if (!vbars_free(budget_deficit(grow_to - buf->allocated))) {
+        return CUDA_ERROR_UNKNOWN;
+    }
     while (buf->allocated < grow_to) {
         size_t to_allocate = grow_to - buf->allocated;
         if (to_allocate > VRAM_CHUNK_SIZE) {
@@ -118,14 +122,16 @@ bool vrambuf_grow(void *arg, size_t required_size) {
         if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle)) != CUDA_SUCCESS) {
             if (err != CUDA_ERROR_OUT_OF_MEMORY) {
                 log(AIMDO_LOG_ERROR, "VRAM Allocation failed (non OOM)\n");
-                return false;
+                return err;
             }
             log(DEBUG, "Pytorch allocator attempt exceeds available VRAM ...\n");
-            vbars_free(VRAM_CHUNK_SIZE);
+            if (!vbars_free(VRAM_CHUNK_SIZE)) {
+                return CUDA_ERROR_UNKNOWN;
+            }
             if ((err = three_stooges(buf->base_ptr + buf->allocated, to_allocate, buf->device, &handle)) != CUDA_SUCCESS) {
                 bool is_oom = err == CUDA_ERROR_OUT_OF_MEMORY;
                 log(is_oom ? INFO : AIMDO_LOG_ERROR, "VRAM Allocation failed (%s)\n", is_oom ? "OOM" : "error");
-                return false;
+                return err;
             }
         }
 
@@ -133,7 +139,12 @@ bool vrambuf_grow(void *arg, size_t required_size) {
         buf->allocated += to_allocate;
     }
 
-    return true;
+    return CUDA_SUCCESS;
+}
+
+SHARED_EXPORT
+bool vrambuf_grow(void *arg, size_t required_size) {
+    return vrambuf_grow_status(arg, required_size) == CUDA_SUCCESS;
 }
 
 SHARED_EXPORT
@@ -164,7 +175,7 @@ bool vrambuf_destroy(void *arg) {
         CHECK_CU(cuMemRelease(buf->handles[i]));
     }
 
-    total_vram_usage -= buf->allocated;
+    vram_usage_add(-(ssize_t)buf->allocated);
 
 #if defined(__HIP_PLATFORM_AMD__) && defined(_WIN32)
     /* VRAM freed; keep the VA reservation and park it for reuse. */

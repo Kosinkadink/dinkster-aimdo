@@ -48,6 +48,7 @@ struct Event {
     Event **next;
     size_t next_count;
     Event *previous;
+    Event *walk_next; // Scratch link for serial graph walks, not replay topology.
     Event *allocation_previous;
     bool rogue_owned;
     AllocationState *snapshot;
@@ -150,6 +151,41 @@ static bool graph_failed(MallocGraph *g) {
 
 bool malloc_graph_sync_paused(void) {
     return active_graph && active_graph->sync_paused;
+}
+
+static void count_active(const MallocGraph *g, int change) {
+    AimdoContext *current = g_devctx;
+
+    /* By its number: the device may have been cleaned up under a graph that is being destroyed. */
+    if (set_devctx_for_device(g->device)) {
+        allocations_lock();
+        graphs_active += change;
+        allocations_unlock();
+    }
+    set_devctx(current);
+}
+
+/* Makes `g`, or no graph, the thread's active one. Its device counts the graphs
+ * active on it, for a caller on another thread that must not make the device
+ * wait, or take its memory, while one records.
+ */
+static void set_active(MallocGraph *g) {
+    if (active_graph) {
+        count_active(active_graph, -1);
+    }
+    active_graph = g;
+    if (g) {
+        count_active(g, 1);
+    }
+}
+
+bool malloc_graph_device_active(void) {
+    bool active;
+
+    allocations_lock();
+    active = graphs_active > 0;
+    allocations_unlock();
+    return active;
 }
 
 static void free_small_ranges(SmallRange *range) {
@@ -423,10 +459,14 @@ static bool push_stack(MallocGraph *g, Event *scope, bool recording) {
 static CUresult create_page(MallocGraph *g, PhysicalPage **page) {
     CUresult r;
 
-    vbars_free(budget_deficit(MG_PAGE));
+    if (!vbars_free(budget_deficit(MG_PAGE))) {
+        return CUDA_ERROR_UNKNOWN;
+    }
     r = physical_page_alloc(page, MG_PAGE, g->device);
     if (r == CUDA_ERROR_OUT_OF_MEMORY) {
-        vbars_free(MG_PAGE);
+        if (!vbars_free(MG_PAGE)) {
+            return CUDA_ERROR_UNKNOWN;
+        }
         r = physical_page_alloc(page, MG_PAGE, g->device);
     }
     return r;
@@ -526,22 +566,32 @@ static bool dry_apply(MallocGraph *g, Event *event) {
 }
 
 static bool materialize(MallocGraph *g, Event *event) {
-    if (event->snapshot) {
-        SmallRange *small_ranges = NULL;
-        if (!copy_small_ranges(&small_ranges, event->small_snapshot)) {
-            g->failed = true;
-            free_small_ranges(small_ranges);
+    Event *pending = NULL;
+    while (!event->snapshot) {
+        event->walk_next = pending;
+        pending = event;
+        event = event->previous;
+    }
+
+    SmallRange *small_ranges = NULL;
+    if (!copy_small_ranges(&small_ranges, event->small_snapshot)) {
+        g->failed = true;
+        free_small_ranges(small_ranges);
+        return false;
+    }
+    free_small_ranges(g->small_ranges);
+    g->allocations = *event->snapshot;
+    g->small_ranges = small_ranges;
+    g->state->allocations = NULL;
+    g->used = allocation_used(g);
+    g->peak_used = MAX(g->peak_used, g->used);
+
+    for (; pending; pending = pending->walk_next) {
+        if (!dry_apply(g, pending)) {
             return false;
         }
-        free_small_ranges(g->small_ranges);
-        g->allocations = *event->snapshot;
-        g->small_ranges = small_ranges;
-        g->state->allocations = NULL;
-        g->used = allocation_used(g);
-        g->peak_used = MAX(g->peak_used, g->used);
-        return true;
     }
-    return materialize(g, event->previous) && dry_apply(g, event);
+    return true;
 }
 
 static void scrub_rogue_candidates(MallocGraph *g, AllocationState *allocations,
@@ -574,13 +624,20 @@ static void scrub_rogue_candidates(MallocGraph *g, AllocationState *allocations,
 }
 
 static void scrub_rogue_snapshots(MallocGraph *g, Event *event) {
-    scrub_rogue_candidates(g, event->snapshot, &event->small_snapshot);
-    for (size_t i = 0; i < event->next_count; i++) {
-        Event *next = event->next[i];
-        if (next->type == EV_CALL) {
-            scrub_rogue_snapshots(g, next->scope);
+    event->walk_next = NULL;
+    while (event) {
+        Event *pending = event->walk_next;
+        scrub_rogue_candidates(g, event->snapshot, &event->small_snapshot);
+        for (size_t i = event->next_count; i > 0; i--) {
+            Event *next = event->next[i - 1];
+            next->walk_next = pending;
+            pending = next;
+            if (next->type == EV_CALL) {
+                next->scope->walk_next = pending;
+                pending = next->scope;
+            }
         }
-        scrub_rogue_snapshots(g, next);
+        event = pending;
     }
 }
 
@@ -671,12 +728,12 @@ static bool abort_graph(MallocGraph *g) {
         g->state = state;
         if (!materialize(g, state->cursor) || !collect_rogue_candidates(g)) {
             g->state = top;
-            active_graph = NULL;
+            set_active(NULL);
             return false;
         }
     }
     g->state = top;
-    active_graph = NULL;
+    set_active(NULL);
 
     if (!handoff_rogues(g)) {
         return false;
@@ -778,9 +835,7 @@ static bool finalize_rogues(MallocGraph *g) {
 fail:
     if (replacements) {
         for (size_t phys = 0; phys < g->phys_count; phys++) {
-            if (replacements[phys]) {
-                physical_page_unref(replacements[phys]);
-            }
+            physical_page_unref(replacements[phys]);
         }
     }
     free(replacements);
@@ -863,13 +918,14 @@ static size_t small_allocation_offset(MallocGraph *g, size_t bytes) {
     return offset;
 }
 
-bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream) {
+bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream, int *result) {
     MallocGraph *g = active_graph;
 
     if (!g || graph_failed(g) || g->paused || stream != g->stream) {
         return false;
     }
 
+    *result = CUDA_ERROR_OUT_OF_MEMORY;
     *ptr = 0;
     size_t va = 0;
 
@@ -881,6 +937,7 @@ bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream) {
             *ptr = type == EV_ALLOC_SMALL
                 ? virtual_range_get(g->small_base) + match->value
                 : virtual_range_get(g->base) + match->value * MG_PAGE;
+            *result = CUDA_SUCCESS;
             return true;
         }
         RETURN_G_FAILED(g->failed, true);
@@ -904,7 +961,11 @@ bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream) {
                 PhysicalPage **page = &g->small_physical_pages[g->small_pages];
                 CUdeviceptr addr = virtual_range_get(g->small_base) + g->small_pages * MG_PAGE;
                 CUresult r = create_page(g, page);
-                RETURN_G_FAILED(r, true);
+                if (r) {
+                    g->failed = true;
+                    *result = r;
+                    return true;
+                }
                 g->small_pages++;
                 RETURN_G_FAILED(map_reference(g, addr, *page,
                                 &g->small_mapped_pages[g->small_pages - 1]), true);
@@ -924,6 +985,7 @@ bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream) {
         track_allocation(g, allocation);
         add_used(g, bytes);
         *ptr = virtual_range_get(g->small_base) + offset;
+        *result = CUDA_SUCCESS;
         return true;
     }
 
@@ -969,7 +1031,12 @@ bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream) {
                    (g->allocations.physical_live[p] || rogue_phys(g, p))) {
                 p++;
             }
-            RETURN_G_FAILED(map_page(g, va + j, p), true);
+            CUresult r = map_page(g, va + j, p);
+            if (r) {
+                g->failed = true;
+                *result = r;
+                return true;
+            }
         }
         g->allocations.physical_live[g->va_phys[va + j]] = true;
     }
@@ -981,6 +1048,7 @@ bool malloc_graph_alloc(CUdeviceptr *ptr, size_t size, CUstream stream) {
     track_allocation(g, allocation);
     add_used(g, pages * MG_PAGE);
     *ptr = virtual_range_get(g->base) + va * MG_PAGE;
+    *result = CUDA_SUCCESS;
     return true;
 }
 
@@ -1068,7 +1136,7 @@ SHARED_EXPORT void *malloc_graph_create(void *devctx, CUstream stream, bool asse
     if (!push_stack(g, &g->root, true)) {
         goto fail_small_address;
     }
-    active_graph = g;
+    set_active(g);
     return g;
 
 fail_small_address:
@@ -1116,7 +1184,7 @@ SHARED_EXPORT bool malloc_graph_push(void *handle, const char *name) {
             return false;
         }
         g->complete = false;
-        active_graph = g;
+        set_active(g);
         return true;
     }
     if (g != active_graph) {
@@ -1185,7 +1253,7 @@ SHARED_EXPORT int malloc_graph_pop(void *handle) {
 
     if (!g->state) {
         g->complete = true;
-        active_graph = NULL;
+        set_active(NULL);
     }
     return result;
 }
@@ -1222,21 +1290,32 @@ SHARED_EXPORT uint64_t malloc_graph_stat(void *handle, int which) {
 }
 
 static void free_events(Event **events, size_t count) {
-    for (size_t i = 0; i < count; i++) {
-        Event *event = events[i];
-        free_events(event->next, event->next_count);
+    Event *pending = NULL;
+    while (true) {
+        for (size_t i = 0; i < count; i++) {
+            events[i]->walk_next = pending;
+            pending = events[i];
+        }
+        free(events);
+        if (!pending) {
+            break;
+        }
+
+        Event *event = pending;
+        pending = event->walk_next;
+        events = event->next;
+        count = event->next_count;
         if (event->type == EV_CALL) {
             Event *scope = event->scope;
-            free_events(scope->next, scope->next_count);
+            scope->walk_next = pending;
+            pending = scope;
             free_small_ranges(scope->small_snapshot);
             free(scope->snapshot);
-            free(scope);
             free(event->name);
         }
 
         free(event);
     }
-    free(events);
 }
 
 SHARED_EXPORT void malloc_graph_destroy(void *handle) {
@@ -1257,9 +1336,7 @@ SHARED_EXPORT void malloc_graph_destroy(void *handle) {
     }
 
     for (size_t i = 0; i < g->va_count; i++) {
-        if (g->mapped_pages[i]) {
-            physical_page_unref(g->mapped_pages[i]);
-        }
+        physical_page_unref(g->mapped_pages[i]);
     }
 
     for (size_t i = 0; i < g->phys_count; i++) {

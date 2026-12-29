@@ -40,6 +40,7 @@ void allocations_analyze(bool only_dirty) {
 SHARED_EXPORT
 void *alloc_fn(size_t size, int device, cudaStream_t stream) {
     VramBuffer *entry;
+    bool grown;
 
     log(VERBOSE, "%s (start): size=%zuk, device=%d\n", __func__, size / K, device);
 
@@ -51,7 +52,10 @@ void *alloc_fn(size_t size, int device, cudaStream_t stream) {
     if (!entry) {
         return NULL;
     }
-    if (!vrambuf_grow(entry, size)) {
+    vbars_inside_allocation = true;
+    grown = vrambuf_grow(entry, size);
+    vbars_inside_allocation = false;
+    if (!grown) {
         vrambuf_destroy(entry);
         return NULL;
     }
