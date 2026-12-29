@@ -37,10 +37,6 @@ jobs:
   build_wheels:
     name: Build wheels (${{ matrix.platform }}-${{ matrix.arch }})
     runs-on: ${{ matrix.runs_on }}
-    env:
-      # Candidate branch only: an untagged build that installs as 0.6.2.post2.
-      SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DINKSTER_AIMDO: 0.6.2.post2
-      CIBW_ENVIRONMENT_PASS_LINUX: SETUPTOOLS_SCM_PRETEND_VERSION_FOR_DINKSTER_AIMDO
     strategy:
       fail-fast: false
       matrix:
