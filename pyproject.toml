@@ -5,13 +5,14 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "dinkster-aimdo"
 dynamic = ["version"]
-description = "AI Model Dynamic Offloader for ComfyUI"
+description = "PyTorch VRAM allocator for on-demand model weight offloading in Dinkster"
 readme= "README.md"
 requires-python = ">=3.12"
 authors = [{name = "rattus"}]
 
 [project.urls]
 Repository = "https://github.com/Kosinkadink/dinkster-aimdo"
+"Install Dinkster" = "https://github.com/Kosinkadink/Dinkster"
 
 [tool.setuptools]
 packages = ["dinkster_aimdo"]
