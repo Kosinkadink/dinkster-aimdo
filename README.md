@@ -11,12 +11,12 @@ are for developers integrating the allocator in a separate environment.
 
 ## Check the released Python package
 
-Use Python 3.12+ and install [PyTorch](https://pytorch.org/get-started/locally/)
-2.8+ separately. Native offloading with the 0.6.2 wheels requires an NVIDIA
-GPU, CUDA 12.8+ and a compatible PyTorch build on Linux or Windows 11+.
+Use a fresh Python 3.12 environment on Linux or Windows 11+ with an NVIDIA
+GPU and a CUDA 13.0-compatible driver. Install CUDA PyTorch before AIMDO:
 
 ```sh
-python -m pip install dinkster-aimdo==0.6.2
+python -m pip install torch --index-url https://download.pytorch.org/whl/cu130
+python -m pip install numpy dinkster-aimdo==0.6.2
 ```
 
 Run this in a fresh Python process. Call `control.init()` **before importing
@@ -31,11 +31,28 @@ import torch
 ready = loaded and torch.cuda.is_available() and control.init_device(torch.cuda.current_device())
 print("Native library loaded:", loaded)
 print("Device initialized:", ready)
+if not ready:
+    raise RuntimeError("Check the native wheel and CUDA driver")
+
+from dinkster_aimdo.model_vbar import ModelVBAR, vbar_fault, vbar_unpin
+from dinkster_aimdo.torch import aimdo_to_tensor
+
+device = torch.cuda.current_device()
+torch.cuda.set_device(device)  # Make the CUDA context current before mapping.
+model = ModelVBAR(64 * 1024**2, device=device)
+weight = model.alloc(1024**2)
+if vbar_fault(weight) is None:
+    raise RuntimeError("Could not map the weight")
+try:
+    data = aimdo_to_tensor(weight, torch.device("cuda", device))
+    data.fill_(1)
+    print(data.device, data.sum().item())  # cuda:0 1048576 on the first GPU
+finally:
+    vbar_unpin(weight)
 ```
 
-Loading the library does not prove a device is available. If `ready` is
-false, skip AIMDO allocations and use ordinary PyTorch tensors. If it is
-true, see the [layer example](https://github.com/Kosinkadink/dinkster-aimdo/blob/main/examples/example.py)
+This example maps one MiB, sums the bytes on the GPU and releases the pin.
+For a larger workload, see the [layer example](https://github.com/Kosinkadink/dinkster-aimdo/blob/main/examples/example.py)
 for weight allocation, reuse and fallback. That example assumes CUDA device
 0 and deliberately creates memory pressure. Use an idle test GPU.
 
