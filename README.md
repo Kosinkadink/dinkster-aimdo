@@ -6,8 +6,12 @@ host memory when needed. The application must manage the weights through
 AIMDO. Installing the package alone does not change how PyTorch loads a model.
 
 **To install or update Dinkster, follow the [Dinkster guide](https://github.com/Kosinkadink/Dinkster).**
-The managed Python runtime selects its dependencies. The instructions below
-are for developers integrating the allocator in a separate environment.
+Use `release-manifest.json` attached to [your release](https://github.com/Kosinkadink/Dinkster/releases).
+For example, [Dinkster 0.0.27](https://github.com/Kosinkadink/Dinkster/releases/tag/v0.0.27)
+shipped `comfy-aimdo`, while [this main snapshot](https://github.com/Kosinkadink/Dinkster/blob/acd949ac4a1116f54cdc6668472c8c112e9da8c8/pyproject.toml)
+pins `dinkster-aimdo`. The names identify different distributions even
+when the version numbers match. Do not swap them in a managed installation.
+The example below is for a separate PyTorch application.
 
 ## Check the released Python package
 
@@ -123,6 +127,20 @@ Run them from the repository root:
 ```sh
 python -m unittest discover -s tests -p 'test_*.py'
 ```
+
+## Development and contributions
+
+Dinkster manages memory and locking per CUDA device. Applications can trim
+the memory pool and register writeback for weights modified on the GPU before
+eviction. The default Dinkster engine queue runs one workflow at a time;
+using multiple GPUs does not require increasing that limit.
+
+Report bugs and propose features in the [Dinkster issue tracker](https://github.com/Kosinkadink/Dinkster/issues).
+Send allocator pull requests directly to this repository.
+
+The allocator started from [comfy-aimdo](https://github.com/Comfy-Org/comfy-aimdo).
+Rattus designed VBAR and wrote the allocator and PyTorch integration.
+Other contributors include asagi4, Alexis Rolland, 0xDELUXA and Tijana Vukovic.
 
 ## License and security
 
