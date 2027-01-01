@@ -1,91 +1,115 @@
-# AI Model Dynamic Offloader
+# Dinkster AIMDO
 
-This project is a pytorch VRAM allocator that implements on-demand offloading of model weights when the primary pytorch VRAM allocator comes under pressure.
+AIMDO (AI Model Dynamic Offloader) lets a PyTorch application keep model
+weights in GPU memory while there is room and reload evicted weights from
+host memory when needed. The application must manage the weights through
+AIMDO. Installing the package alone does not change how PyTorch loads a model.
 
-## Support:
+**To install or update Dinkster, follow the [Dinkster guide](https://github.com/Kosinkadink/Dinkster).**
+The managed Python runtime selects its dependencies. The instructions below
+are for developers integrating the allocator in a separate environment.
 
-* **Nvidia GPUs** (CUDA) **and AMD GPUs** (ROCm/HIP)
-* **Python 3.12+**
-* **PyTorch 2.8+**
-* **CUDA 12.8+** (Nvidia) / **ROCm 7+** (AMD)
-* **Windows 11+** / **Linux** as per python ManyLinux support
+## Check the released Python package
 
-Published wheels carry the CUDA library only. The HIP backend stays in the source and is built on request: on Linux `AIMDO_BUILD_ROCM=1 scripts/build-linux-aimdo.sh` also builds `aimdo_rocm.so`; on Windows compile `src-hip/dispatch.c` in place of `src-cuda/dispatch.c` with `/D__HIP_PLATFORM_AMD__` into `aimdo_rocm.dll`.
+Use Python 3.12+ and install [PyTorch](https://pytorch.org/get-started/locally/)
+2.8+ separately. Native offloading with the 0.6.2 wheels requires an NVIDIA
+GPU, CUDA 12.8+ and a compatible PyTorch build on Linux or Windows 11+.
 
----
-
-## How it works:
-
-* The pytorch application creates a Virtual Base Address Register (**VBAR**) for a model. Creating a VBAR doesn't cost any VRAM, only GPU virtual address space (which is pretty much free).
-* The pytorch application allocates tensors for model weights within the VBAR. These tensors are initially un-allocated and will segfault if touched.
-* The pytorch application faults in the tensors using the `fault()` API at the time the tensor is needed. This is where VRAM actually gets allocated.
-
-##### If the `fault()` is successful (sufficient VRAM for this tensor):
-1.  **If the fault() resultant signature is changed or unknown:**
-    * The application uses `tensor::_copy()` to populate the weight data on the GPU.
-    * The application saves the returned signature against this weight for future comparison
-2.  The layer uses the weight tensor.
-3.  The application calls `unpin()` on the tensor to allow it to be freed under pressure later if needed.
-
-##### If the `fault()` is unsuccessful (offloaded weight):
-1.  The application allocates a temporary regular GPU tensor.
-2.  Uses `_copy` to populate weight data on the GPU.
-3.  The layer uses the temporary as the weight.
-4.  Pytorch garbage collects the temp when the layer is finished.
-
-see examples/example.py
-
----
-
-## Priorities:
-
-* The most recent VBARs are the highest priority and lower addresses in the VBAR take priority over higher addresses.
-* Applications should order their tensor allocations in the VBAR in load-priority order with the lowest addresses for the highest priority weights.
-* Calling `fault()` on a weight that is higher priority than other weights will cause those lower priority weights to get freed to make space.
-* Having a weight evicted sets that VBAR's watermark to that weight's level. Any weights in the same VBAR above the watermark automatically fail the `fault()` API. This avoids constantly faulting in all weights each model iteration while allowing the application to just blindly call `fault()` every layer and check the results. There is no need for the application to manage any VRAM quotas or watermarks.
-* Existing VBARs can be pushed to top priority with the `prioritize()` API. This allows use of an already loaded or partially model (e.g. using the same model twice in a complex workflow). Using `prioritize` resets the offload watermark of that model to no offloading, giving its weights priority over any other currently loaded models.
-
----
-
-## Backend:
-
-* VBAR allocation is done with `cuMemAddressReserve()`, faulting with `cuMemCreate()` and `cuMemMap()` and all frees done with appropriate converse APIs.
-* For consistency with VBAR memory management, main pytorch allocator plugin is also implemented with `cuMemAddressReserve` -> `cuMemCreate` -> `cuMemMap`. This also behaves a lot better on Windows systems with System Memory fallback.
-
-On AMD, the equivalent HIP APIs (`hipMemAddressReserve` -> `hipMemCreate` -> `hipMemMap`, and their converse calls) are used throughout via the same flow.
-
-## Dinkster native wheel channel
-
-Dinkster publishes the Linux x86_64, Linux aarch64, Windows amd64, and
-Windows arm64 native wheels to PyPI and the matching GitHub Release. Install
-an exact release from PyPI with:
-
-```shell
-pip install dinkster-aimdo==0.6.2
+```sh
+python -m pip install dinkster-aimdo==0.6.2
 ```
 
-The distribution name is `dinkster-aimdo`; import it as `dinkster_aimdo`.
-Each GitHub Release also includes a JSON manifest that records
-the exact source commit and every native wheel's filename, platform tags, byte
-size, and SHA-256 hash.
+Run this in a fresh Python process. Call `control.init()` **before importing
+PyTorch**, including modules such as `dinkster_aimdo.torch` that import it.
 
-PyPI also carries a pure-Python wheel for every platform no native wheel fits,
-such as macOS. It holds no library: the package imports and `control.init()`
-returns `False`. pip installs it only where no native wheel fits. It is not
-part of the GitHub Release or its manifest.
+```python
+from dinkster_aimdo import control
+
+loaded = control.init()
+import torch
+
+ready = loaded and torch.cuda.is_available() and control.init_device(torch.cuda.current_device())
+print("Native library loaded:", loaded)
+print("Device initialized:", ready)
+```
+
+Loading the library does not prove a device is available. If `ready` is
+false, skip AIMDO allocations and use ordinary PyTorch tensors. If it is
+true, see the [layer example](https://github.com/Kosinkadink/dinkster-aimdo/blob/main/examples/example.py)
+for weight allocation, reuse and fallback. That example assumes CUDA device
+0 and deliberately creates memory pressure. Use an idle test GPU.
+
+## What the wheels contain
+
+- [PyPI](https://pypi.org/project/dinkster-aimdo/0.6.2/) provides CUDA native
+  wheels for Linux x86_64 and aarch64 and Windows x64 and ARM64. These use
+  the CPython 3.12 stable ABI. A matching platform tag does not guarantee
+  compatible hardware or drivers.
+- Where no native wheel matches, pip can select the pure Python wheel, for
+  example on macOS. It has no native library. The import works and
+  `control.init()` returns `False`.
+- The [GitHub releases](https://github.com/Kosinkadink/dinkster-aimdo/releases)
+  contain native wheels and a JSON manifest with the source commit, filenames,
+  platform tags, sizes and SHA-256 hashes. The pure Python wheel is PyPI-only.
+
+## How to use a weight safely
+
+Create a `ModelVBAR` (Virtual Base Address Register) for the model. It reserves
+GPU address space without allocating physical VRAM. Allocate weights in order
+of importance, highest priority first. **Accessing an unmapped weight can
+crash the process.** Keep a host copy and call `vbar_fault(weight)` before
+each use.
+
+1. If the result is `None`, copy the host weight into a temporary PyTorch
+   tensor on the device. Use that tensor for this layer and release it after use.
+2. Otherwise, compare the returned signature with the last one saved for this
+   weight using `vbar_signature_compare`. On first use or a mismatch, copy
+   the host data into the mapped tensor with `copy_()` and save the signature.
+   A matching signature means the previous contents can be reused.
+3. After using a successfully mapped weight, call `vbar_unpin(weight)` so
+   the allocator can evict it under pressure.
+
+Newer VBARs have priority over older ones. Within a VBAR, lower addresses
+have priority. Mapping a higher-priority weight can evict lower-priority
+weights. Eviction sets a watermark above which faults fail immediately,
+avoiding repeated reloads on each iteration. Call `prioritize()` when
+returning to an older model to promote its VBAR and reset its watermark.
+
+The CUDA backend reserves, creates and maps memory with `cuMemAddressReserve`,
+`cuMemCreate` and `cuMemMap`. AIMDO cannot distinguish heavy use from
+fragmentation in PyTorch's caching allocator. If unused reservations crowd
+out the next model, release unused tensors and call `torch.cuda.empty_cache()`
+between model runs. This does not free live tensors.
+
+## Experimental AMD source build
+
+The HIP backend uses the corresponding HIP virtual memory APIs. It requires
+ROCm 7+ and a compatible PyTorch build. The published 0.6.2 wheels do not
+include it. On Linux, from a source checkout with GCC, CMake, Make, curl,
+tar and patch installed, build both libraries before installing the package:
+
+```sh
+AIMDO_BUILD_ROCM=1 bash scripts/build-linux-aimdo.sh
+python -m pip install .
+```
+
+The script downloads and builds funchook and writes `aimdo.so` and
+`aimdo_rocm.so` into `dinkster_aimdo/`. For a Windows HIP build, compile
+`src-hip/dispatch.c` instead of `src-cuda/dispatch.c` with
+`/D__HIP_PLATFORM_AMD__` and output `aimdo_rocm.dll`.
 
 ## Testing
 
 Development tests use standard GIL Python 3.14, the default in `.python-version`.
-Run them with `python -m unittest discover -s tests -p 'test_*.py'`.
-Native wheels still target the Python 3.12 stable ABI.
+Run them from the repository root:
 
-## Caveats:
-
-* There is no real way for this allocator to tell the difference between high usage and bad fragmentation in the pytorch caching allocator. As we always return success to the pytorch caching allocator it experiences no pressure while weights are being offloaded which means it can run in an extremely fragmented mode. The assumption is model weight access patterns are reasonably regular over blocks or iterations and it finds a good set of sizes to cache. What you should generally do though, is completely flush the pytorch caching allocator before each new model run, which avoids completely un-used reservations from taking priority over the next models weights.
+```sh
+python -m unittest discover -s tests -p 'test_*.py'
+```
 
 ## License and security
 
-This project is licensed under [GPL-3.0](LICENSE). The original author/copyright
-holder reserves the right to offer the software under alternative licenses in
-the future. See [SECURITY.md](SECURITY.md) for private vulnerability reporting.
+This project is licensed under [GPL-3.0](https://github.com/Kosinkadink/dinkster-aimdo/blob/main/LICENSE).
+The original author/copyright holder reserves the right to offer the software
+under alternative licenses in the future. See the [security policy](https://github.com/Kosinkadink/dinkster-aimdo/blob/main/SECURITY.md)
+for private vulnerability reporting.
